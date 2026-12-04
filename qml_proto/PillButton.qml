@@ -9,8 +9,8 @@ Rectangle {
     property bool dim: false
     signal clicked()
 
-    implicitWidth: txt.implicitWidth + 22
-    implicitHeight: 24
+    implicitWidth: txt.implicitWidth + 30
+    implicitHeight: 30
     radius: height / 2
     border.width: 1
     border.color: primary ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(1, 1, 1, mouse.containsMouse ? 0.26 : 0.16)
@@ -37,7 +37,7 @@ Rectangle {
         id: txt
         anchors.centerIn: parent
         text: btn.label
-        font.pixelSize: 11
+        font.pointSize: 12
         font.weight: Font.DemiBold
         color: btn.primary ? "#18210a" : btn.dim ? "#737a83" : "#f4f6f8"
     }

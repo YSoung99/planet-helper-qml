@@ -6,9 +6,9 @@ import QtQuick
 Item {
     id: row
     property var chips: []
-    property int gap: 4
-    implicitHeight: 20
-    height: 20
+    property int gap: 6
+    implicitHeight: 26
+    height: 26
 
     property var widths: ({})
     property int rev: 0

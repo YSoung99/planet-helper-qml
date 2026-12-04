@@ -1,11 +1,13 @@
 import QtQuick
 
-// Tick ruler: tick i is lit when i/ticks*100 <= progress; white knob with a lime halo at progress.
+// Mockup .ticks: 14px high, ticks 1.5px (8px, major every 5th 13px), lit up to progress,
+// white 10px knob with a 3px lime halo. Static: no animation.
 Item {
     id: ruler
     property real progress: 0
     property int ticks: 30
-    implicitHeight: 16
+    implicitHeight: 14
+    height: 14
 
     Repeater {
         model: ruler.ticks + 1
@@ -14,18 +16,17 @@ Item {
             readonly property bool lit: index / ruler.ticks * 100 <= ruler.progress
             x: index * (ruler.width - 1.5) / ruler.ticks
             width: 1.5
-            height: major ? 11 : 7
-            y: ruler.height - height - 2
-            radius: 0.75
+            height: major ? 13 : 8
+            y: ruler.height - height
+            radius: 1
             color: lit ? "#c6f36a" : Qt.rgba(1, 1, 1, major ? 0.32 : 0.18)
         }
     }
-    Rectangle {
-        id: halo
-        width: 14; height: 14; radius: 7
-        x: ruler.progress / 100 * (ruler.width - 1.5) - 6.25
-        y: ruler.height - 16 + 1
+    Rectangle { // halo (box-shadow 0 0 0 3px)
+        width: 16; height: 16; radius: 8
+        x: ruler.progress / 100 * ruler.width - 8
+        y: -3 - 3
         color: Qt.rgba(198/255, 243/255, 106/255, 0.35)
-        Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: "white" }
+        Rectangle { anchors.centerIn: parent; width: 10; height: 10; radius: 5; color: "white" }
     }
 }

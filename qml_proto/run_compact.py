@@ -4,6 +4,8 @@
   python qml_proto/run_compact.py --demo           # fake data every 250 ms
   python qml_proto/run_compact.py --demo --seconds 60
   python qml_proto/run_compact.py --shot out.png   # offscreen render at 2x, then exit
+  python qml_proto/run_compact.py --variant rail   # icon-rail layout (380 px)
+  flags: --running (static running state), --maxwidth (99,999,999), --extra-chips
 """
 import argparse
 import math
@@ -19,6 +21,9 @@ def parse():
     p.add_argument('--demo', action='store_true')
     p.add_argument('--shot')
     p.add_argument('--seconds', type=float, default=0)
+    p.add_argument('--variant', choices=('a', 'rail'), default='a', help='a = header layout (340 px), rail = icon rail (380 px)')
+    p.add_argument('--running', action='store_true', help='static running sample state (no updates)')
+    p.add_argument('--maxwidth', action='store_true', help='show 99,999,999 in every big number')
     p.add_argument('--extra-chips', action='store_true', help='show map and buff chips (exercise +N overflow)')
     p.add_argument('--pos', default='40,60', help='window x,y when shown on screen')
     return p.parse_args()
@@ -47,8 +52,8 @@ class HudModel(QObject):
         'running': False, 'statusText': '측정 대기', 'average': '8,557,654', 'averageReady': True,
         'recentSix': '—', 'deltaText': '', 'deltaDown': False,
         'level': 'Lv.171', 'progress': 12.9, 'eta': '46분',
-        'huntTime': '00:00:00', 'mesoChip': '메소 대기', 'mesoTone': '',
-        'potionChip': '⚠ 파워 엘릭서 8분', 'goalChip': '목표 72%', 'buffChip': '', 'mapChip': '',
+        'huntTime': '00:00', 'mesoChip': '메소 대기', 'mesoTone': '',
+        'potionChip': '⚠ 엘릭서 8분', 'goalChip': '', 'buffChip': '', 'mapChip': '',
     }
 
     def __init__(self):
@@ -93,20 +98,21 @@ class HudModel(QObject):
 
 def demo_tick(model, t):
     """Fake live numbers; t is seconds since start."""
-    if not model.running:
+    if not model.running or (args.maxwidth and t > 0):
         return
     avg = 8_557_654 + int(180_000 * math.sin(t / 3))
     six = 48_478_882 + int(900_000 * math.sin(t / 5))
     pct = 100 * (six - 51_500_000) / 51_500_000
     hunt = int(2237 + t)
+    clock = f'{hunt // 3600}:{hunt % 3600 // 60:02d}:{hunt % 60:02d}' if hunt >= 3600 else f'{hunt // 60:02d}:{hunt % 60:02d}'
     progress = min(99.0, 12.9 + t * 0.02)
     model.set(
-        average=f'{avg:,}', averageReady=True, recentSix=f'{six:,}',
+        average=f'{avg:,}', averageReady=True, recentSix=f'{six // 10000:,}',
         deltaText=f'{"▼" if pct < 0 else "▲"} {abs(pct):.0f}%', deltaDown=pct < 0,
         progress=progress, eta=f'{max(1, int(46 - t / 60))}분',
-        huntTime=f'{hunt // 3600:02d}:{hunt % 3600 // 60:02d}:{hunt % 60:02d}',
+        huntTime=clock,
         mesoChip=f'+{629 + int(t) % 7}만/시', mesoTone='meso',
-        goalChip=f'목표 {min(99, 72 + int(t) // 20)}%',
+        potionChip='⚠ 엘릭서 9분',
     )
 
 
@@ -114,9 +120,10 @@ def main():
     app = QGuiApplication(sys.argv[:1])
     model = HudModel()
     if args.extra_chips:
-        model.set(buffChip='⚠ 버프 40초', mapChip='이 맵 +12%')
+        model.set(goalChip='목표 72%', buffChip='⚠ 버프 40초', mapChip='이 맵 +12%')
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty('hud', model)
+    engine.rootContext().setContextProperty('variant', args.variant)
     engine.load(QUrl.fromLocalFile(str(HERE / 'CompactHud.qml')))
     if not engine.rootObjects():
         return 1
@@ -125,6 +132,11 @@ def main():
         x, y = (int(v) for v in args.pos.split(','))
         win.setX(x)
         win.setY(y)
+    if args.running or args.maxwidth:
+        model.set(running=True, statusText='측정 중')
+        demo_tick(model, 0)
+    if args.maxwidth:
+        model.set(average='99,999,999', recentSix='9,999')
     if args.demo:
         model.set(running=True, statusText='측정 중')
         clock = QTimer()
