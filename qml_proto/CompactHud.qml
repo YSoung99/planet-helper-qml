@@ -1,36 +1,50 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Effects
 
-// Compact HUD, mockup "③ 간단 화면": variant A (340 wide, header) or rail (380 wide, icon rail).
-// Native Qt Quick, transparent window.
+// The B layout shares one transparent window and HUD model between both views.
 Window {
     id: win
     readonly property bool rail: variant === "rail"
-    width: rail ? 380 : 340
-    height: rail ? 210 : 232
+    property bool compact: false
+    width: compact ? (rail ? 334 : 340) : 640
+    height: compact ? (rail ? 176 : 232) + Math.max(0, compactActions.implicitHeight - (rail ? 26 : 30))
+                    : Math.max(332, cy + (detailedView.item ? detailedView.item.implicitHeight : 0) + 10)
     visible: true
     color: "transparent"
     title: "플래닛 도우미"
-    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    flags: hud.preferences.pinned ? Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint : Qt.FramelessWindowHint
+    onClosing: function(event) { event.accepted = hud.prepareClose() }
 
-    readonly property color fg: "#f4f6f8"
-    readonly property color sub: "#aab1b9"
-    readonly property color acc: "#c6f36a"
+    readonly property bool stale: hud.staleAge > 0
+    readonly property bool statusWarning: hud.statusTone === "warn"
+    readonly property string statusHelp: hud.statusDetail || hud.statusText
+    readonly property bool narrow: rail && compact
+    readonly property real railButtonSize: narrow ? 27 : 32
+    readonly property color fg: hud.skin.text
+    readonly property color sub: hud.skin.sub
+    readonly property color acc: hud.skin.accent
     readonly property color accInk: "#18210a"
-    readonly property color eta: "#ffb066"
-    readonly property color line: Qt.rgba(1, 1, 1, 0.08)
+    readonly property color eta: hud.skin.warning
+    readonly property color line: hud.skin.line
+    readonly property color shellColor: hud.skin.shell
 
     // content origin / width: A starts under the header, rail starts right of the icon rail
-    readonly property real cx: rail ? 64 : 10
-    readonly property real cy: rail ? 10 : 46
+    readonly property real cx: rail ? (narrow ? 51 : 64) : 10
+    readonly property real cy: rail ? (narrow ? 8 : 10) : 46
     readonly property real cw: width - cx - 10
+    readonly property real compactCardHeight: rail ? 84 : 104
+    readonly property real compactChipY: cy + compactCardHeight + (rail ? 5 : 8)
+    readonly property real compactFooterY: compactChipY + 26 + (rail ? 4 : 8)
+    readonly property real modeButtonSpace: rail ? modeButton.width + (narrow ? 4 : 6) : 0
 
     // ---- glass shell (mockup .ph: radius 22, rgba(10,11,14,.80), 1px border, top highlight)
     Rectangle {
         id: shell
         anchors.fill: parent
         radius: 22
-        color: Qt.rgba(10/255, 11/255, 14/255, 0.88)
+        color: Qt.rgba(win.shellColor.r, win.shellColor.g, win.shellColor.b,
+                       hud.preferences.opacity / 100 * (hud.preferences.nativeGlass ? 0.77 : 1))
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.10)
         Rectangle { // soft blue glow behind the header
@@ -51,6 +65,27 @@ Window {
     }
 
     DragHandler { onActiveChanged: if (active) win.startSystemMove() }
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: function(point) { tools.openMenu(point.position) }
+    }
+    Shortcut { sequence: "Shift+F10"; onActivated: tools.openMenu(Qt.point(16, 34)) }
+    HudTools { id: tools; host: win }
+
+    Loader {
+        id: detailedView
+        objectName: "detailedView"
+        x: win.cx; y: win.cy; width: win.cw
+        active: !win.compact
+        sourceComponent: DetailedHud {
+            actionWidth: Math.max(0, win.cw - win.modeButtonSpace)
+            fg: win.fg
+            sub: win.sub
+            acc: win.acc
+            eta: win.eta
+            line: win.line
+        }
+    }
 
     // ---- variant A header: status pill | segmented control | round close
     Item {
@@ -59,35 +94,43 @@ Window {
         x: 12; y: 10; width: win.width - 24; height: 28
 
         Rectangle { // glow under the running pill
-            visible: hud.running
+            visible: hud.statusTone === "ok"
             x: 2; y: 3; width: status.width - 4; height: status.height
             radius: height / 2
             color: Qt.rgba(198/255, 243/255, 106/255, 0.35)
-            layer.enabled: hud.running
+            layer.enabled: visible
             layer.effect: MultiEffect { blurEnabled: true; blur: 0.5; blurMax: 16 }
         }
         Rectangle {
             id: status
             anchors.verticalCenter: parent.verticalCenter
             height: 24
-            width: statusRow.implicitWidth + 16
+            width: Math.max(0, Math.min(statusLabel.implicitWidth + 28, seg.x - 8))
             radius: height / 2
-            color: hud.running ? win.acc : Qt.rgba(1, 1, 1, 0.07)
+            color: hud.statusTone === "ok" ? win.acc : Qt.rgba(1, 1, 1, 0.07)
             border.width: 1
-            border.color: hud.running ? Qt.rgba(1, 1, 1, 0.3) : Qt.rgba(1, 1, 1, 0.10)
+            border.color: win.statusWarning ? win.eta : Qt.rgba(1, 1, 1, 0.10)
+            Accessible.name: hud.statusText
+            Accessible.description: hud.statusDetail
+            HoverHandler { id: headerStatusHover }
+            ToolTip.visible: headerStatusHover.hovered && win.statusHelp !== ""
+            ToolTip.text: win.statusHelp
             Row {
-                id: statusRow
-                anchors.centerIn: parent
+                x: 8
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 Rectangle {
                     width: 6; height: 6; radius: 3
                     anchors.verticalCenter: parent.verticalCenter
-                    color: hud.running ? win.accInk : win.sub
+                    color: win.statusWarning ? win.eta : hud.statusTone === "ok" ? win.accInk : win.sub
                 }
                 Text {
+                    id: statusLabel
+                    width: Math.max(0, status.width - 28)
                     text: hud.statusText
+                    elide: Text.ElideRight
                     font.pointSize: 11.5; font.weight: Font.DemiBold
-                    color: hud.running ? win.accInk : win.fg
+                    color: win.statusWarning ? win.eta : hud.statusTone === "ok" ? win.accInk : win.fg
                 }
             }
         }
@@ -98,7 +141,7 @@ Window {
             color: closeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
             border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
             RailIcon { anchors.centerIn: parent; size: 14; path1: "M6 6l12 12M18 6L6 18"; stroke: win.sub }
-            MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; onClicked: Qt.quit() }
+            MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; onClicked: win.close() }
         }
         Rectangle {
             id: seg
@@ -134,46 +177,93 @@ Window {
         }
     }
 
-    // ---- variant rail: vertical icon rail (mockup .railbar)
+    HudIconButton {
+        objectName: "close"
+        visible: win.rail
+        x: win.narrow ? 13 : 9; y: 7; width: 23; height: 23
+        iconSize: 13
+        destructive: true
+        text: "닫기"
+        path: "M6 6l12 12M18 6L6 18"
+        onClicked: win.close()
+    }
+
+    // The rail stays in the same place when the HUD changes modes.
     Rectangle {
         visible: win.rail
-        x: 10; y: 10; width: 44; height: 190
+        x: 10; y: 34; width: win.narrow ? 34 : 44; height: win.height - 44
         radius: 16
-        color: "#0e1012"
+        color: hud.skin.rail
         border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
         Column {
-            y: 8; width: parent.width; spacing: 6
-            Repeater {
-                model: [
-                    { on: true, p1: "M12 17v5M8 3h8l-1 6 3 4H6l3-4z", p2: "" },
-                    { on: false, p1: "M4 9h16M4 15h10", p2: "" },
-                    { on: false, p1: "M5 4h11l3 3v13H5z", p2: "M9 11h6M9 15h6" },
-                    { on: false, p1: "M15 12A3 3 0 1 0 9 12A3 3 0 1 0 15 12", p2: "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" },
-                    { on: false, p1: "M6 6l12 12M18 6L6 18", p2: "" }
-                ]
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 30; height: 30; radius: 10
-                    color: modelData.on ? win.acc : (iconMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
-                    RailIcon {
-                        anchors.centerIn: parent; size: 15
-                        path1: modelData.p1; path2: modelData.p2
-                        stroke: modelData.on ? win.accInk : win.sub
-                    }
-                    MouseArea {
-                        id: iconMouse; anchors.fill: parent; hoverEnabled: true
-                        onClicked: if (index === 4) Qt.quit()
-                    }
+            y: 6; width: parent.width; spacing: win.narrow ? 4 : 5
+
+            HudIconButton {
+                objectName: "pin"
+                width: win.railButtonSize; height: width
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "항상 맨 위"
+                selected: hud.preferences.pinned
+                Accessible.checkable: true
+                Accessible.checked: selected
+                path: "M12 17v5M8 3h8l-1 6 3 4H6l3-4z"
+                onClicked: hud.changePreference("pinned", !hud.preferences.pinned)
+            }
+            HudIconButton {
+                objectName: "history"
+                width: win.railButtonSize; height: width
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "사냥 기록"
+                path: "M5 4h11l3 3v13H5z"
+                extraPath: "M9 11h6M9 15h6"
+                onClicked: tools.openHistory()
+            }
+            HudIconButton {
+                objectName: "settings"
+                width: win.railButtonSize; height: width
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "설정"
+                selected: hud.preferences.updateAvailable
+                path: "M15 12A3 3 0 1 0 9 12A3 3 0 1 0 15 12"
+                extraPath: "M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"
+                onClicked: tools.openSettings()
+            }
+            HudIconButton {
+                objectName: "compactRepeat"
+                width: win.railButtonSize; height: width
+                visible: win.compact && hud.live
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: hud.preferences.repeatEnabled ? "연타 끄기" : "연타 켜기"
+                selected: hud.preferences.repeatEnabled
+                path: "M20 7H4l3-3M4 17h16l-3 3M20 7v5M4 17v-5"
+                onClicked: {
+                    if (hud.preferences.repeatReady)
+                        hud.changePreference("repeat", !hud.preferences.repeatEnabled)
+                    else
+                        hud.openUtility("repeatSettings", win)
                 }
             }
         }
     }
 
+    ViewModeButton {
+        id: modeButton
+        objectName: "displayMode"
+        visible: win.rail
+        compact: win.compact
+        x: win.cx + win.cw - width
+        y: win.compact ? win.compactFooterY : win.cy + (detailedView.item ? detailedView.item.actionY : 0)
+        z: 1
+        onClicked: win.compact = !win.compact
+    }
+
     // ---- card: two-column strip + ruler
     Item {
         id: card
+        objectName: "compactCard"
+        visible: win.compact
         x: win.cx; y: win.cy
-        width: win.cw; height: 104
+        width: win.cw; height: win.compactCardHeight
 
         Rectangle { // soft drop shadow
             x: 2; y: 5; width: parent.width - 4; height: parent.height - 2; radius: 16
@@ -185,8 +275,8 @@ Window {
             anchors.fill: parent
             radius: 16
             gradient: Gradient {
-                GradientStop { position: 0; color: "#1b1e22" }
-                GradientStop { position: 1; color: "#141619" }
+                GradientStop { position: 0; color: hud.skin.card }
+                GradientStop { position: 1; color: hud.skin.surface }
             }
             border.width: 1; border.color: win.line
         }
@@ -195,23 +285,48 @@ Window {
         readonly property real half: (width - 28) / 2   // strip columns inside the 14px padding
 
         // left: 분당 평균
-        Text { x: 16; y: 12; text: "분당 평균"; color: win.sub; font.pointSize: 11; height: 16; verticalAlignment: Text.AlignVCenter }
+        Text {
+            objectName: "compactAverageLabel"
+            x: 16; y: win.narrow ? 8 : 12
+            text: win.stale ? "분당 평균 · 마지막 값" : "분당 평균"
+            color: win.sub; font.pixelSize: 11; height: 16
+            verticalAlignment: Text.AlignVCenter
+        }
         FitText {
-            x: 16; y: 32
+            objectName: "compactAverageValue"
+            x: 16; y: win.narrow ? 25 : 32
             avail: card.half - 12
             text: hud.average
-            color: win.fg
+            color: win.stale ? win.sub : win.fg
+            Accessible.description: hud.averageTip
+            HoverHandler { id: averageHover }
+            ToolTip.visible: averageHover.hovered && (hud.averageTip !== "" || truncated)
+            ToolTip.text: hud.averageTip || text
         }
 
-        Rectangle { x: 14 + card.half; y: 12; width: 1; height: 48; color: win.line }
+        Rectangle { x: 14 + card.half; y: win.narrow ? 8 : 12; width: 1; height: win.narrow ? 42 : 48; color: win.line }
 
         // right: 최근 6분 [▼ 6%] + number in 만
         Row {
-            x: 14 + card.half + 11; y: 12; spacing: 6
+            x: 14 + card.half + 8; y: win.narrow ? 8 : 12; spacing: 4
+            width: card.width - x - 12
             height: 16
-            Text { text: "최근 6분"; color: win.sub; font.pointSize: 11; anchors.verticalCenter: parent.verticalCenter }
+            Text {
+                objectName: "compactRecentLabel"
+                width: Math.min(implicitWidth, Math.max(0, parent.width - (deltaBadge.visible ? deltaBadge.width + 4 : 0)))
+                text: (hud.recentHeading || (hud.recentProjected ? "6분 예상" : "최근 6분"))
+                      + (win.stale ? " · 마지막 값" : "")
+                elide: Text.ElideRight
+                color: win.sub; font.pixelSize: 11
+                anchors.verticalCenter: parent.verticalCenter
+                Accessible.description: hud.recentTip
+                HoverHandler { id: headingHover }
+                ToolTip.visible: headingHover.hovered && (truncated || hud.recentTip !== "")
+                ToolTip.text: [text, hud.recentTip].filter(Boolean).join("\n")
+            }
             Rectangle {
-                visible: hud.deltaText !== ""
+                id: deltaBadge
+                visible: !win.stale && hud.deltaText !== ""
                 anchors.verticalCenter: parent.verticalCenter
                 height: 16; width: deltaTxt.implicitWidth + 12; radius: 8
                 color: hud.deltaDown ? Qt.rgba(1, 110/255, 80/255, 0.16) : Qt.rgba(198/255, 243/255, 106/255, 0.16)
@@ -227,14 +342,18 @@ Window {
         }
         FitText {
             id: recent
-            x: 14 + card.half + 11; y: 32
-            readonly property bool hasUnit: hud.recentSix !== "—"
-            avail: card.half - 22 - (hasUnit ? 17 : 0)
+            objectName: "compactRecentValue"
+            x: 14 + card.half + 8; y: win.narrow ? 25 : 32
+            avail: card.half - 22 - (hud.recentHasUnit ? 17 : 0)
             text: hud.recentSix
-            color: hasUnit ? win.fg : Qt.rgba(1, 1, 1, 0.5)
+            color: win.stale || text === "—" ? win.sub : win.fg
+            Accessible.description: hud.recentTip
+            HoverHandler { id: recentHover }
+            ToolTip.visible: recentHover.hovered && (hud.recentTip !== "" || hud.recentHasUnit || truncated)
+            ToolTip.text: (hud.recentTip || hud.recentFull) + (win.stale ? " · 마지막 값" : "")
         }
         Text {
-            visible: recent.hasUnit
+            visible: hud.recentHasUnit
             x: recent.x + recent.used + 3
             y: recent.y + recent.height - height - 5
             text: "만"; color: win.sub
@@ -242,46 +361,122 @@ Window {
         }
 
         // ruler: Lv | ticks | ETA, border-top, gap 10
-        Rectangle { x: 14; y: 66; width: parent.width - 28; height: 1; color: win.line }
+        Rectangle { x: 14; y: win.narrow ? 56 : 66; width: parent.width - 28; height: 1; color: win.line }
         Text {
             id: lvText
-            x: 14; y: 77; height: 14
+            x: 14; y: win.narrow ? 63 : 77; height: 14
             verticalAlignment: Text.AlignVCenter
             text: hud.level; color: win.fg
             font.pointSize: 11.5; font.weight: Font.Bold
         }
         Text {
             id: etaText
-            x: parent.width - 14 - implicitWidth; y: 77; height: 14
+            x: parent.width - 14 - implicitWidth; y: win.narrow ? 63 : 77; height: 14
             verticalAlignment: Text.AlignVCenter
-            text: hud.eta; color: win.eta
-            font.pointSize: 11.5; font.weight: Font.DemiBold
+            objectName: "compactEta"
+            text: win.stale ? (hud.eta === "—" ? "예상 보류" : hud.eta + " · 마지막") : hud.eta
+            color: win.stale ? win.sub : win.eta
+            font.pixelSize: 11; font.weight: Font.DemiBold
+            Accessible.name: win.stale ? text : "레벨업 예상 " + text + " " + hud.etaDetail
+            HoverHandler { id: etaHover }
+            ToolTip.visible: etaHover.hovered && !win.stale && (hud.eta !== "—" || hud.etaDetail !== "")
+            ToolTip.text: hud.eta === "—" ? hud.etaDetail
+                        : "레벨업까지 " + hud.eta + (hud.etaDetail === "" ? "" : " " + hud.etaDetail)
         }
         LevelRuler {
-            x: lvText.x + lvText.implicitWidth + 10; y: 77
+            x: lvText.x + lvText.implicitWidth + 10; y: lvText.y
             width: etaText.x - 10 - x
             progress: hud.progress
+            known: hud.progressKnown
         }
     }
 
     // ---- chips row (priority fold into +N)
     ChipRow {
-        x: win.cx; y: win.cy + 104 + 8
+        visible: win.compact
+        x: win.cx; y: win.compactChipY
         width: win.cw
         chips: [
             { key: "사냥", text: hud.huntTime, tone: "", priority: 3, show: true },
-            { key: "", text: hud.mesoChip, tone: hud.mesoTone, priority: 6, show: true },
-            { key: "", text: hud.potionChip, tone: "warn", priority: 2, show: hud.potionChip !== "" },
+            { key: "", text: hud.mesoChip, detail: hud.mesoTip, tone: hud.mesoTone, priority: 6, show: true },
+            { key: "", text: hud.potionChip, detail: hud.potionTip, tone: "warn", priority: 2, show: hud.potionChip !== "" },
             { key: "", text: hud.goalChip, tone: "", priority: 4, show: hud.goalChip !== "" },
             { key: "", text: hud.buffChip, tone: "warn", priority: 1, show: hud.buffChip !== "" },
             { key: "", text: hud.mapChip, tone: "ok", priority: 5, show: hud.mapChip !== "" }
         ]
     }
 
-    // ---- footer: primary + 새 측정 only
-    Row {
-        x: win.cx; y: win.cy + 104 + 8 + 26 + 8; spacing: 6
-        PillButton { label: hud.running ? "측정 정지" : "측정 시작"; primary: true; onClicked: hud.toggleRunning() }
-        PillButton { label: "새 측정" }
+    Flow {
+        id: compactActions
+        visible: win.compact
+        x: win.cx; y: win.compactFooterY; spacing: win.narrow ? 4 : 6
+        width: Math.max(0, win.cw - win.modeButtonSpace)
+        PillButton {
+            objectName: "compactMeasure"
+            implicitHeight: win.narrow ? 26 : 30
+            horizontalPadding: win.narrow ? 6 : 15
+            label: hud.running ? "측정 정지" : "측정 시작"
+            primary: true
+            onClicked: hud.toggleRunning()
+        }
+        PillButton {
+            implicitHeight: win.narrow ? 26 : 30
+            horizontalPadding: win.narrow ? 6 : 15
+            label: "새 측정"; enabled: hud.live
+            onClicked: hud.resetMeasurement()
+        }
+        PillButton {
+            objectName: "compactRecent"
+            visible: hud.recentAvailable
+            label: "최근 5분"
+            implicitHeight: win.narrow ? 26 : 30
+            horizontalPadding: win.narrow ? 4 : 8
+            detail: "최근 5분 포함하여 측정 시작"
+            onClicked: hud.includeRecent()
+        }
+        PillButton {
+            objectName: "compactClassifyMeso"
+            visible: hud.mesoPrompt !== ""
+            label: "메소 변동 분류"
+            implicitHeight: win.narrow ? 26 : 30
+            horizontalPadding: win.narrow ? 6 : 15
+            detail: hud.mesoPrompt
+            Accessible.description: detail
+            onClicked: hud.openUtility("classifyMeso", win)
+        }
+    }
+
+    Item {
+        visible: win.compact && hud.live
+        x: win.cx; y: win.compactFooterY + compactActions.implicitHeight + 5
+        width: win.cw; height: 14
+
+        Text {
+            objectName: "compactStatus"
+            width: Math.max(0, parent.width - readout.width - (readout.width > 0 ? 8 : 0))
+            text: hud.statusText
+            elide: Text.ElideRight
+            color: win.statusWarning ? win.eta : win.sub
+            font.pixelSize: 11; font.weight: win.statusWarning ? Font.DemiBold : Font.Normal
+            Accessible.name: text
+            Accessible.description: hud.statusDetail
+            HoverHandler { id: statusHover }
+            ToolTip.visible: statusHover.hovered && win.statusHelp !== ""
+            ToolTip.text: win.statusHelp
+        }
+        Text {
+            id: readout
+            anchors.right: parent.right
+            width: Math.min(implicitWidth, parent.width * (win.statusWarning ? 0.38 : 0.52))
+            text: hud.observedExp
+            elide: Text.ElideRight
+            color: win.sub; font.pixelSize: 11
+            font.features: ({ "tnum": 1 })
+            Accessible.name: text
+            HoverHandler { id: readoutHover }
+            ToolTip.visible: readoutHover.hovered && (truncated || hud.expRemaining !== "")
+            ToolTip.text: text + (hud.expRemaining === "" ? ""
+                          : "\n레벨업까지 " + hud.expRemaining + " · " + hud.expRemainingPercent + " 남음")
+        }
     }
 }

@@ -11,7 +11,9 @@ by the old manual region flow (icon template file + ROI) are migrated onto a sig
 their icon is found on the bar, so nothing the user configured is lost.
 """
 from functools import lru_cache
+from base64 import b64encode
 import hashlib
+from io import BytesIO
 import math
 import re
 import threading
@@ -654,6 +656,7 @@ class Reader:
         self._cell_cache = {}      # cell index -> (size, digest, value)
         self._cell_values = {}     # cell index -> last valid int reading
         self._identities = []      # discovery order: {'sig', 'number', 'value', 'cell'}
+        self.capture_previews = False
         self._next_number = 1
         self._last_scan = None
         self._bindings = []        # (legacy icon filename, sig) waiting for the controller to persist
@@ -681,6 +684,10 @@ class Reader:
         names = self._name_resolver(slots)
         return [{'sig': item['sig'], 'name': names(item), 'auto': not self._slot_for(item['sig'], slots),
                  'value': item['value']} for item in list(self._identities)]
+
+    def preview_icons(self, slots=()):
+        names = self._name_resolver(slots)
+        return {names(item): item['preview'] for item in self._identities if 'preview' in item}
 
     @staticmethod
     def _slot_for(sig, slots):
@@ -773,8 +780,18 @@ class Reader:
                 counted.append((index, box, cell, value))
         self._migrate_legacy(frame, slots, counted)
         names = self._name_resolver(slots)
-        return [(names(self._identity_for(icon_signature(cell), index, value)), value)
-                for index, _, cell, value in counted]
+        readings = []
+        for index, _, cell, value in counted:
+            item = self._identity_for(icon_signature(cell), index, value)
+            if self.capture_previews and 'preview' not in item:
+                w, h = cell.size
+                art = cell.crop((round(w * .12), round(h * .21), round(w * .90), round(h * .68)))
+                art.thumbnail((36, 36))
+                with BytesIO() as buffer:
+                    art.save(buffer, format='PNG')
+                    item['preview'] = 'data:image/png;base64,' + b64encode(buffer.getvalue()).decode('ascii')
+            readings.append((names(item), value))
+        return readings
 
     def _migrate_legacy(self, frame, slots, counted):
         """Bind old manual slots (icon template, no signature) to the counted cell that shows that icon."""

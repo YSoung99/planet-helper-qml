@@ -110,10 +110,12 @@ def arrival_clock(minutes, now):
 def level_outlook(rate, session, *, now=None):
     """Pieces of the level-up outlook (progress, time left, arrival clock, hourly EXP)."""
     outlook = {'level': f'Lv.{session.level}' if session.level else 'Lv.—', 'progress': None,
-               'minutes': None, 'eta': None, 'clock': None, 'hourly': None}
+               'minutes': None, 'eta': None, 'clock': None, 'hourly': None, 'detail': ''}
     if session.total and session.last:
         outlook['progress'] = max(0.0, min(100.0, session.last[0]/session.total*100))
-    if rate['status'] == 'ready' and rate['cumulative'] and session.total and session.last:
+    # Level-up shifts the previous EXP below zero until the first new reading.
+    if (rate['status'] == 'ready' and rate['cumulative'] and session.total
+            and session.last and session.last[0] >= 0):
         remaining = max(0, session.total-session.last[0])
         minutes = math.ceil(remaining/rate['cumulative'])
         outlook.update(
@@ -121,6 +123,7 @@ def level_outlook(rate, session, *, now=None):
             eta=f'{minutes//60}시간 {minutes%60}분' if minutes >= 60 else f'{minutes}분',
             clock=arrival_clock(minutes, now or datetime.now()),
             hourly=short_exp(rate['cumulative']*60))
+        outlook['detail'] = f"· {outlook['clock']}쯤 · 시간당 {outlook['hourly']}"
     return outlook
 
 
@@ -533,6 +536,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.region = config.get('region')
         self.window_region = config.get('window_region')
         self.session = tracker.Session(level=config.get('level', 169))
+        self.level_eta_outlook = None
         self.window = TrackerWindow(self)
         from display_panel import build
         build(self, config, application, LevelValue, repeat_bridge=self.repeat_bridge_class())
@@ -562,6 +566,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                         tracker.log_error('업데이트 연타 상태 확인', exc)
                 checkpoint.unlink(missing_ok=True)
         if warning: self.status.set(warning)
+        self.resume_repeat = resume_repeat
         self.timer = QTimer(); self.timer.timeout.connect(self.poll); self.timer.start(200)
         repeat_requested = start_worker if start_repeat is None else start_repeat
         if repeat_requested:
@@ -688,8 +693,10 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             return
         self.rate_inputs_key = inputs
         rate = session.rate_estimate(now)
+        # A valid reading in the new level can arrive within the same display bucket.
         key = (session.session_id, int(rate['duration']//10), rate['status'], rate['recent_status'],
-               session.ended is not None, rate['age'] > 6, session.level, session.blocked)
+               session.ended is not None, rate['age'] > 6, session.level, session.blocked,
+               bool(session.last and session.last[0] >= 0))
         if key == self.rate_display_key:
             return
         self.rate_display_key = key
@@ -732,6 +739,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     def update_level_outlook(self, rate):
         """Level tick ruler rows (detailed and compact) plus the progress column."""
         outlook = level_outlook(rate, self.session)
+        self.level_eta_outlook = outlook
         sentence = level_eta_text(rate, self.session)
         self.level_eta.setText(sentence)
         progress = outlook['progress']
@@ -748,7 +756,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         else:
             self.level_eta_value.setVisible(True)
             _set_text(self.level_eta_value, f"레벨업까지 {outlook['eta']}")
-            _set_text(self.level_eta_sub, f"· {outlook['clock']}쯤 · 시간당 {outlook['hourly']}")
+            _set_text(self.level_eta_sub, outlook['detail'])
             _set_text(self.compact_level_eta, outlook['eta'])
         for widget in (self.level_text, self.level_eta_value, self.level_eta_sub, self.compact_level_eta,
                        self.level_ruler, self.compact_ruler):
@@ -1576,13 +1584,15 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
 
     def close(self): self.window.close()
 
-    def shutdown(self):
+    def shutdown(self, *, quit_application=True):
         self.key_repeat.shutdown()
         if not self.finish_measurement('앱 종료'): return False
         self.save_config(); self.cancel_selection(); self.stop.set(); self.timer.stop()
         self._shutdown_probes()
         self.start_captures.close()
-        self.application.quit(); return True
+        if quit_application:
+            self.application.quit()
+        return True
 
 
 def run_app(controller_class):

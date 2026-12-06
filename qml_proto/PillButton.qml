@@ -1,51 +1,54 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Effects
 
-// Glass pill button; primary = lime gradient, dim = muted text.
-Rectangle {
+Button {
     id: btn
     property string label: ""
     property bool primary: false
     property bool dim: false
-    signal clicked()
-
-    implicitWidth: txt.implicitWidth + 30
+    property string detail: ""
+    text: label
     implicitHeight: 30
-    radius: height / 2
-    border.width: 1
-    border.color: primary ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(1, 1, 1, mouse.containsMouse ? 0.26 : 0.16)
-    gradient: Gradient {
-        GradientStop { position: 0; color: btn.primary ? "#d9ff8a" : Qt.rgba(20/255, 22/255, 25/255, 0.78) }
-        GradientStop { position: 1; color: btn.primary ? "#b6e75a" : Qt.rgba(20/255, 22/255, 25/255, 0.78) }
-    }
-    scale: mouse.pressed ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: 80 } }
+    horizontalPadding: 15
+    verticalPadding: 0
+    hoverEnabled: true
 
-    Rectangle { // lime glow under the primary button
-        visible: btn.primary
-        z: -1
-        x: 2; y: 5; width: btn.width - 4; height: btn.height - 2; radius: height / 2
-        color: Qt.rgba(160/255, 220/255, 60/255, 0.42)
-        layer.enabled: btn.primary
-        layer.effect: MultiEffect { blurEnabled: true; blur: 0.5; blurMax: 16 }
+    scale: down ? 0.97 : 1
+    Behavior on scale { NumberAnimation { duration: 80 } }
+    ToolTip.visible: hovered && detail !== ""
+    ToolTip.delay: 600
+    ToolTip.text: detail
+
+    background: Item {
+        Rectangle {
+            visible: btn.primary
+            x: 2; y: 5; width: parent.width - 4; height: parent.height - 2
+            radius: height / 2
+            color: Qt.rgba(160/255, 220/255, 60/255, 0.42)
+            layer.enabled: btn.primary
+            layer.effect: MultiEffect { blurEnabled: true; blur: 0.5; blurMax: 16 }
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            border.color: btn.activeFocus ? hud.skin.accent
+                                         : btn.primary ? "#b8dc74" : btn.hovered ? hud.skin.sub : hud.skin.line
+            gradient: Gradient {
+                GradientStop { position: 0; color: btn.primary ? "#d9ff8a" : hud.skin.card }
+                GradientStop { position: 1; color: btn.primary ? "#b6e75a" : hud.skin.surface }
+            }
+        }
+        Rectangle {
+            x: height / 2; y: 1; width: parent.width - 14; height: 1
+            color: Qt.rgba(1, 1, 1, btn.primary ? 0.6 : 0.12)
+        }
     }
-    Rectangle {
-        x: btn.height / 2; y: 1; width: btn.width - btn.height; height: 1
-        color: Qt.rgba(1, 1, 1, btn.primary ? 0.6 : 0.12)
-    }
-    Text {
-        id: txt
-        anchors.centerIn: parent
-        text: btn.label
-        font.pointSize: 12
-        font.weight: Font.DemiBold
-        color: btn.primary ? "#18210a" : btn.dim ? "#737a83" : "#f4f6f8"
-    }
-    MouseArea {
-        id: mouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: btn.clicked()
+    contentItem: Text {
+        text: btn.text
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        font.pointSize: 12; font.weight: Font.DemiBold
+        color: btn.primary ? "#18210a" : btn.dim || !btn.enabled ? hud.skin.muted : hud.skin.text
     }
 }

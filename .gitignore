@@ -20,6 +20,7 @@
 !/native/
 !/models/
 !/references/
+!/qml_proto/
 
 # Never commit inside allowed folders either
 __pycache__/
