@@ -405,5 +405,121 @@ class QmlLiveStatusTests(unittest.TestCase):
         self.assertIsNone(self.live.history_rows)
 
 
+class QmlLinuxSupportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(['test'])
+
+    def test_trial_data_dir_prefers_env_override(self):
+        from live_hud import trial_data_dir
+
+        with patch.dict(os.environ, {'PLANET_EXP_DATA_DIR': '/tmp/custom-qml-dir'}, clear=False):
+            self.assertEqual(trial_data_dir(), Path('/tmp/custom-qml-dir'))
+
+    def test_mac_updates_supports_custom_repo_for_qml(self):
+        import io
+        import json
+        import mac_updates
+
+        digest = 'a' * 64
+        payload = json.dumps({
+            'tag_name': 'v9.9.9',
+            'assets': [{
+                'name': 'planet-helper-qml-linux.tar.gz',
+                'browser_download_url': 'https://github.com/YSoung99/planet-helper-qml/releases/download/v9.9.9/planet-helper-qml-linux.tar.gz',
+                'digest': f'sha256:{digest}',
+                'size': 1234,
+            }],
+        }).encode('utf-8')
+        seen_urls = []
+
+        def fake_urlopen(req, **_):
+            seen_urls.append(req.full_url)
+            return io.BytesIO(payload)
+
+        with patch('mac_updates.urlopen', side_effect=fake_urlopen):
+            release, msg = mac_updates.latest('1.0.0', 'planet-helper-qml-linux.tar.gz', repo='YSoung99/planet-helper-qml')
+        self.assertEqual(seen_urls[0], 'https://api.github.com/repos/YSoung99/planet-helper-qml/releases/latest')
+        self.assertIsNotNone(release)
+        self.assertEqual(release.tag, 'v9.9.9')
+        self.assertIn('업데이트 가능', msg)
+
+    def test_qml_linux_updates_switch_prune_and_launch(self):
+        import qml_linux_updates
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'qml_proto').mkdir()
+            (root / 'qml_proto' / 'run_compact.py').write_text('# stub\n', encoding='utf-8')
+            (root / '.venv' / 'bin').mkdir(parents=True)
+            (root / '.venv' / 'bin' / 'python').write_text('#!/bin/sh\n', encoding='utf-8')
+
+            for tag in ('v1.4.60-a', 'v1.4.60-stale'):
+                ver = root / qml_linux_updates.VERSIONS / tag
+                (ver / 'qml_proto').mkdir(parents=True)
+                (ver / 'qml_proto' / 'run_compact.py').write_text('# stub\n', encoding='utf-8')
+                (ver / '.venv' / 'bin').mkdir(parents=True)
+                (ver / '.venv' / 'bin' / 'python').write_text('#!/bin/sh\n', encoding='utf-8')
+
+            qml_linux_updates.switch(root, '.', 'v1.4.60-a')
+            self.assertEqual(qml_linux_updates.state(root), {'current': 'v1.4.60-a', 'previous': '.'})
+            self.assertFalse((root / qml_linux_updates.VERSIONS / 'v1.4.60-stale').exists())
+
+            with patch.object(qml_linux_updates.os, 'execve') as execve:
+                qml_linux_updates.launch(root, 'v1.4.60-a', ['--compact'])
+            execve.assert_called_once()
+            exe, argv, env = execve.call_args[0]
+            self.assertTrue(exe.endswith('v1.4.60-a/.venv/bin/python'))
+            self.assertEqual(argv[1:], [str(root / qml_linux_updates.VERSIONS / 'v1.4.60-a' / 'qml_proto' / 'run_compact.py'), '--compact'])
+            self.assertEqual(env['PLANET_EXP_DATA_DIR'], str(root))
+            self.assertEqual(env['PLANET_HELPER_QML_INSTALL_ROOT'], str(root))
+
+            self.assertTrue(qml_linux_updates.reset_to_checkout(root))
+            self.assertEqual(qml_linux_updates.state(root), {'current': '.', 'previous': 'v1.4.60-a'})
+
+    def test_live_hud_xcb_applies_x11_pin_and_kwin_blur_on_resize(self):
+        import tracker
+        from live_hud import LiveHud
+        from run_compact import HudModel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with patch.object(tracker, 'BASE', data_dir), patch.dict(os.environ):
+                model = HudModel()
+                live = LiveHud(self.app, model, data_dir)
+                live.controller.timer.stop()
+                try:
+                    fake_win = SimpleNamespace(
+                        winId=lambda: 98765,
+                        width=lambda: 340,
+                        height=lambda: 220,
+                    )
+                    live.window = fake_win
+                    with patch.object(sys, 'platform', 'linux'), \
+                            patch.object(self.app, 'platformName', return_value='xcb'), \
+                            patch('linux_app.apply_x11_pin', return_value=True) as pin_mock, \
+                            patch('linux_app.apply_kwin_blur', return_value=True) as blur_mock:
+                        live.apply_native_window()
+                        pin_mock.assert_called_once_with(fake_win, live.controller.always_on_top)
+                        blur_mock.assert_called_once_with(fake_win, 22)
+                        self.assertTrue(model.preferences['nativeGlass'])
+
+                        fake_win.width = lambda: 640
+                        live.apply_native_window()
+                        self.assertEqual(blur_mock.call_count, 2)
+                finally:
+                    live.dispose()
+
+    def test_install_linux_qml_script_structure(self):
+        import subprocess
+
+        script = ROOT / 'install-linux-qml.sh'
+        self.assertTrue(script.is_file())
+        subprocess.run(['bash', '-n', str(script)], check=True)
+        content = script.read_text(encoding='utf-8')
+        self.assertIn('qml_linux_updates.py', content)
+        self.assertIn('X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2', content)
+
+
 if __name__ == '__main__':
     unittest.main()

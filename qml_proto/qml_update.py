@@ -9,6 +9,7 @@ from pathlib import Path
 import mac_updates
 import tracker
 
+REPO = 'YSoung99/planet-helper-qml'
 BUNDLE_ID = 'local.codex.planethelper.qmltrial'
 EXECUTABLE = 'PlanetHelperQML'
 ASSET = 'planet-helper-qml-macos-arm64.zip'
@@ -38,7 +39,7 @@ class QmlUpdateBackend:
         return self.backup.is_dir()
 
     def latest(self):
-        return mac_updates.latest(self.version, asset_name=ASSET)
+        return mac_updates.latest(self.version, asset_name=ASSET, repo=REPO)
 
     def stage_local(self, source):
         verify(source)

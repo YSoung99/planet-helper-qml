@@ -35,6 +35,27 @@ def apply_kwin_blur(widget, radius):
     return True
 
 
+def apply_x11_pin(widget, enabled):
+    """Toggle _NET_WM_STATE_ABOVE / STAYS_ON_TOP on an X11/XWayland window."""
+    from Xlib import X, display, protocol
+
+    connection = display.Display()
+    try:
+        message = protocol.event.ClientMessage(
+            window=int(widget.winId()),
+            client_type=connection.intern_atom('_NET_WM_STATE'),
+            data=(32, [int(enabled),
+                       connection.intern_atom('_NET_WM_STATE_ABOVE'),
+                       connection.intern_atom('_NET_WM_STATE_STAYS_ON_TOP'), 1, 0]),
+        )
+        connection.screen().root.send_event(
+            message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        connection.sync()
+    finally:
+        connection.close()
+    return True
+
+
 class Controller(SharedController):
     CAPTURE_MODULE = 'linux_capture'
     CAPTURE_OPTIONS = {'require_active': True}
@@ -81,23 +102,9 @@ class Controller(SharedController):
         return super().apply_pin(enabled)
 
     def set_x11_pin(self, enabled):
-        from Xlib import X, display, error, protocol
+        from Xlib import error
         try:
-            connection = display.Display()
-            try:
-                message = protocol.event.ClientMessage(
-                    window=int(self.window.winId()),
-                    client_type=connection.intern_atom('_NET_WM_STATE'),
-                    data=(32, [int(enabled),
-                               connection.intern_atom('_NET_WM_STATE_ABOVE'),
-                               connection.intern_atom('_NET_WM_STATE_STAYS_ON_TOP'), 1, 0]),
-                )
-                connection.screen().root.send_event(
-                    message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-                connection.sync()
-            finally:
-                connection.close()
-            return True
+            return apply_x11_pin(self.window, enabled)
         except (error.DisplayConnectionError, error.XError) as exc:
             tracker.log_error('맨 위 고정', exc)
             self.status.set('맨 위 고정 변경 실패 · 창 연결 확인')

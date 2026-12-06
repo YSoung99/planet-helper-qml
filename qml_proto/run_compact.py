@@ -33,7 +33,7 @@ def parse():
 
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 
@@ -362,6 +362,9 @@ def main():
     if args.shot:
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         os.environ.setdefault('QT_SCALE_FACTOR', '2')
+    elif sys.platform.startswith('linux') and os.environ.get('XDG_SESSION_TYPE') == 'wayland' and os.environ.get('DISPLAY'):
+        # Qt's native Wayland window does not expose keep-above hints on KWin; use XWayland.
+        os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     preview = any((args.demo, args.shot, args.running, args.maxwidth, args.extra_chips, args.variant))
     model = HudModel()
     if preview:
@@ -376,6 +379,11 @@ def main():
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName('플래닛 도우미 QML 시험판')
+    if sys.platform.startswith('linux'):
+        app.setDesktopFileName('planet-helper-qml')
+        icon = HERE.parent / 'planet-helper-icon.png'
+        if icon.is_file():
+            app.setWindowIcon(QIcon(str(icon)))
     try:
         model.set(live=True)
         model.backend = LiveHud(app, model, trial_data_dir())

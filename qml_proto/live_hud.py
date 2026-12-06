@@ -11,6 +11,9 @@ from PySide6.QtCore import QTimer, Qt
 
 
 def trial_data_dir():
+    env_dir = os.environ.get('PLANET_EXP_DATA_DIR')
+    if env_dir:
+        return Path(env_dir)
     if sys.platform == 'darwin':
         return Path.home() / 'Library' / 'Application Support' / 'Maple Planet Helper QML Trial'
     local_data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
@@ -92,14 +95,23 @@ class LiveHud:
 
     @staticmethod
     def update_supported():
-        return sys.platform == 'darwin' and getattr(sys, 'frozen', False)
+        return (
+            (sys.platform == 'darwin' and getattr(sys, 'frozen', False))
+            or (sys.platform.startswith('linux') and bool(os.environ.get('PLANET_HELPER_QML_INSTALL_ROOT')))
+        )
 
     def update_panel(self):
         if self.updates is None:
-            from qml_update import QmlUpdateBackend, UpdateController
+            from qml_update import UpdateController
             from update_panel import UpdatePanel
 
-            self.updates = UpdatePanel(UpdateController(self), QmlUpdateBackend())
+            if sys.platform == 'darwin':
+                from qml_update import QmlUpdateBackend
+                backend = QmlUpdateBackend()
+            else:
+                from qml_linux_updates import QmlLinuxUpdateBackend
+                backend = QmlLinuxUpdateBackend(os.environ['PLANET_HELPER_QML_INSTALL_ROOT'])
+            self.updates = UpdatePanel(UpdateController(self), backend)
         return self.updates
 
     @staticmethod
@@ -131,6 +143,9 @@ class LiveHud:
             signal.connect(self.schedule_window_save)
         self.hud.preferencesChanged.connect(self.schedule_native_window)
         window.flagsChanged.connect(self.schedule_native_window)
+        if self.application.platformName() == 'xcb':
+            window.widthChanged.connect(self.schedule_native_window)
+            window.heightChanged.connect(self.schedule_native_window)
         self.schedule_native_window()
 
     def schedule_window_save(self, *_):
@@ -160,6 +175,8 @@ class LiveHud:
         window = self.window
         platform = self.application.platformName()
         state = (platform, int(window.winId()), c.always_on_top, c.resolved_theme, c.window_opacity)
+        if platform == 'xcb':
+            state += (window.width(), window.height())
         if state == self._native_state:
             return
         self._native_state = state
@@ -170,7 +187,11 @@ class LiveHud:
                 native_overlay(window, 3 if c.always_on_top else 0)
                 glass = bool(apply_glass(window, 22, theme=c.resolved_theme, opacity=c.window_opacity))
             elif platform == 'xcb' and sys.platform.startswith('linux'):
-                from linux_app import apply_kwin_blur
+                from linux_app import apply_kwin_blur, apply_x11_pin
+                try:
+                    apply_x11_pin(window, c.always_on_top)
+                except Exception as exc:
+                    self._tracker.log_error('QML 맨 위 고정', exc)
                 glass = bool(apply_kwin_blur(window, 22))
         except Exception as exc:
             self._tracker.log_error('QML 창 효과', exc)

@@ -101,6 +101,7 @@ analysis = Analysis(
     excludes=[
         'tkinter', '_tkinter', 'pytest', 'matplotlib', 'torch', 'paddle', 'openvino', 'tensorflow', 'IPython',
         'linux_app', 'linux_capture', 'linux_key_repeat', 'linux_updates', 'linux_repeat_core',
+        'qml_linux_updates', 'build_linux_qml',
         'qt_diagnostics', 'unified_diagnostics', 'auto_checks', 'bench_widgets',
         'unittest', 'pydoc', 'doctest', 'pdb', 'lib2to3',
         'PySide6.QtOpenGLWidgets', 'PySide6.QtDBus',
@@ -125,7 +126,7 @@ app = BUNDLE(
         'CFBundleDisplayName': display_name,
         'CFBundleName': display_name,
         'CFBundleShortVersionString': version,
-        'CFBundleVersion': '5',
+        'CFBundleVersion': '6',
         'NSHighResolutionCapable': True,
         'LSMinimumSystemVersion': '14.0',
         'NSScreenCaptureUsageDescription': '메이플스토리 월드의 경험치 숫자를 읽어 사냥 기록을 계산합니다.',

@@ -1,6 +1,6 @@
-# 플래닛 도우미 (Planet Helper)
+# 플래닛 도우미 QML (Planet Helper QML)
 
-[![tests](https://github.com/YSoung99/planet-helper/actions/workflows/tests.yml/badge.svg)](https://github.com/YSoung99/planet-helper/actions/workflows/tests.yml)
+[![tests](https://github.com/YSoung99/planet-helper-qml/actions/workflows/tests.yml/badge.svg)](https://github.com/YSoung99/planet-helper-qml/actions/workflows/tests.yml)
 
 MapleStory Worlds의 메이플 플래닛에서 **경험치 획득량을 화면 판독(OCR)으로 측정**하는 데스크톱 도우미예요.
 게임 메모리를 읽거나 게임 파일을 건드리지 않고, 화면 하단의 `EXP 숫자 [퍼센트]`만 읽어요.
@@ -39,29 +39,29 @@ MapleStory Worlds의 메이플 플래닛에서 **경험치 획득량을 화면 �
 새 기능은 공통 파일에 넣으면 두 버전에 같이 들어가요. 플랫폼별 차이는 `qt_controller.SharedController`의
 "Platform hook" 메서드만 각 `*_app.py`에서 덮어써요.
 
-## Linux 설치
+## Linux 설치 (QML 버전)
 
 ```bash
-git clone https://github.com/YSoung99/planet-helper.git ~/.local/share/planet-helper
-cd ~/.local/share/planet-helper && ./install-linux.sh
+git clone https://github.com/YSoung99/planet-helper-qml.git ~/.local/share/planet-helper-qml
+cd ~/.local/share/planet-helper-qml && ./install-linux-qml.sh
 ```
 
-앱 메뉴에서 **플래닛 도우미**를 실행하세요. 기록과 설정은 최초 설치 폴더의 `records/`, `settings.json`에 저장돼요. 기존 설치라면 위 설치 스크립트를 새 소스에서 한 번 다시 실행해야 앱 내 업데이트가 연결돼요.
+앱 메뉴에서 **플래닛 도우미 QML**(또는 터미널에서 `~/.local/bin/planet-helper-qml`)을 실행하세요. 기록과 설정은 설치 폴더의 `records/`, `settings.json`에 저장돼요.
 
-릴리스에서 `planet-helper-linux.tar.gz`를 내려받아 빈 폴더에 풀고 `./install-linux.sh`를 실행해도 돼요. 가상환경과 고정 의존성을 설치하려면 Python 3.14, venv, 인터넷 연결이 필요해요.
+[GitHub 릴리스](https://github.com/YSoung99/planet-helper-qml/releases)에서 `planet-helper-qml-linux.tar.gz`를 내려받아 빈 폴더에 풀고 `./install-linux-qml.sh`를 실행해도 돼요. 가상환경과 고정 의존성을 설치하려면 Python 3.14, venv, 인터넷 연결이 필요해요.
 
-선택: Rust OCR 가속 모듈은 `native/ocr-rust/README.md`를 따라 빌드하면 `_planet_ocr.so`로 사용돼요. 없으면 기본 RapidOCR을 써요.
+선택: `cargo`가 설치되어 있으면 `./install-linux-qml.sh`가 `native/ocr-rust`를 자동으로 빌드해 `_planet_ocr.so`를 적용하며, 없으면 기본 RapidOCR을 써요. (기존 Qt Widgets 버전은 `./install-linux.sh`를 사용할 수 있어요.)
 
 ## macOS 설치 (Apple Silicon, macOS 14 이상)
 
-[GitHub 릴리스](https://github.com/YSoung99/planet-helper/releases)에서 `planet-helper-macos-arm64.zip`을 내려받아 압축을 풀고 앱을 응용 프로그램에 옮겨요. 소스에서 실행하거나 빌드할 수도 있어요.
+[GitHub 릴리스](https://github.com/YSoung99/planet-helper-qml/releases)에서 `planet-helper-qml-macos-arm64.zip`을 내려받아 압축을 풀고 `플래닛 도우미 QML 시험판.app`을 응용 프로그램에 옮겨요. 소스에서 실행하거나 빌드할 수도 있어요.
 
 ```bash
-git clone https://github.com/YSoung99/planet-helper.git ~/planet-helper
-cd ~/planet-helper
+git clone https://github.com/YSoung99/planet-helper-qml.git ~/planet-helper-qml
+cd ~/planet-helper-qml
 python3 -m venv .venv && .venv/bin/pip install -r requirements-macos.lock
-.venv/bin/python mac_app.py            # 바로 실행
-.venv/bin/python build_macos.py        # 또는 .app 번들 만들기 (Xcode 명령줄 도구 필요)
+.venv/bin/python qml_proto/run_compact.py                        # 바로 실행
+.venv/bin/python -m PyInstaller --noconfirm --clean qml_proto/PlanetHelperQML.spec
 ```
 
 처음 실행하면 **화면 기록** 권한(연타를 쓰면 **손쉬운 사용·입력 모니터링**도)을 허용해야 해요.
