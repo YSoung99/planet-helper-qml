@@ -74,6 +74,17 @@ def _keep_bundle_entry(dest):
     return True
 
 
+def _keep_toc_entry(entry):
+    dest, src = entry[0], entry[1]
+    if not _keep_bundle_entry(dest):
+        return False
+    if len(entry) >= 3 and entry[2] == 'SYMLINK':
+        norm_src = src.replace('\\', '/')
+        if norm_src.startswith('PySide6/') and not _keep_bundle_entry(norm_src):
+            return False
+    return True
+
+
 rapidocr_hidden = [
     mod for mod in collect_submodules('rapidocr')
     if not any(unused in mod for unused in ('.paddle', '.torch', '.openvino'))
@@ -97,8 +108,8 @@ analysis = Analysis(
         'rapidocr.inference_engine.paddle', 'rapidocr.inference_engine.torch', 'rapidocr.inference_engine.openvino',
     ],
 )
-analysis.binaries = [entry for entry in analysis.binaries if _keep_bundle_entry(entry[0])]
-analysis.datas = [entry for entry in analysis.datas if _keep_bundle_entry(entry[0])]
+analysis.binaries = [entry for entry in analysis.binaries if _keep_toc_entry(entry)]
+analysis.datas = [entry for entry in analysis.datas if _keep_toc_entry(entry)]
 pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz, analysis.scripts, [], exclude_binaries=True, name='PlanetHelperQML',
