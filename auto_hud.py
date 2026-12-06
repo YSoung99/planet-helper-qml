@@ -430,6 +430,7 @@ class AutomaticCapture:
         self.content_points = None
         self.tracking_roi = None
         self.level_pixels = None
+        self.last_full = None
 
     def _prepare_tracking(self, full, hud):
         from window_capture import pixel_rect
@@ -495,6 +496,7 @@ class AutomaticCapture:
             except (ValueError, RuntimeError):
                 pass
         self._prepare_tracking(full, hud)
+        self.last_full = None
         self.hud, self.next_check = hud, now+self.FULL_RECHECK_SECONDS
         self.verified_at = now
         self.content_points = full.info.get('content_points')

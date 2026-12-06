@@ -11,6 +11,7 @@ ToolWindow {
     property int periodIndex: 0
     property string selectedKey: ""
     signal reloadRequested()
+    onClosing: hud.releasePanelCache("history")
 
     component Summary: Rectangle {
         required property string label

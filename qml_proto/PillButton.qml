@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Effects
 
 Button {
     id: btn
@@ -23,11 +22,15 @@ Button {
     background: Item {
         Rectangle {
             visible: btn.primary
-            x: 2; y: 5; width: parent.width - 4; height: parent.height - 2
+            x: -1; y: 3; width: parent.width + 2; height: parent.height
             radius: height / 2
-            color: Qt.rgba(160/255, 220/255, 60/255, 0.42)
-            layer.enabled: btn.primary
-            layer.effect: MultiEffect { blurEnabled: true; blur: 0.5; blurMax: 16 }
+            color: Qt.rgba(160/255, 220/255, 60/255, 0.14)
+        }
+        Rectangle {
+            visible: btn.primary
+            x: 2; y: 4; width: parent.width - 4; height: parent.height - 2
+            radius: height / 2
+            color: Qt.rgba(160/255, 220/255, 60/255, 0.24)
         }
         Rectangle {
             anchors.fill: parent

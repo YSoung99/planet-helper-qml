@@ -41,6 +41,70 @@ from PySide6.QtQuick import QQuickWindow
 class HudModel(QObject):
     changed = Signal()
     preferencesChanged = Signal()
+    skinChanged = Signal()
+    liveChanged = Signal()
+    runningChanged = Signal()
+    statusChanged = Signal()
+    observedExpChanged = Signal()
+    expRatesChanged = Signal()
+    levelChanged = Signal()
+    clockChanged = Signal()
+    mesoChanged = Signal()
+    potionChanged = Signal()
+    potionCardsChanged = Signal()
+    expBarsChanged = Signal()
+    extraChipsChanged = Signal()
+
+    _FIELD_SIGNALS = {
+        'live': 'liveChanged',
+        'running': 'runningChanged',
+        'statusText': 'statusChanged',
+        'statusTone': 'statusChanged',
+        'statusDetail': 'statusChanged',
+        'recognitionDetail': 'statusChanged',
+        'staleAge': 'statusChanged',
+        'observedExp': 'observedExpChanged',
+        'expRemaining': 'observedExpChanged',
+        'expRemainingShort': 'observedExpChanged',
+        'expRemainingPercent': 'observedExpChanged',
+        'average': 'expRatesChanged',
+        'averageTip': 'expRatesChanged',
+        'recentSix': 'expRatesChanged',
+        'recentFull': 'expRatesChanged',
+        'recentHeading': 'expRatesChanged',
+        'recentTip': 'expRatesChanged',
+        'deltaText': 'expRatesChanged',
+        'deltaDown': 'expRatesChanged',
+        'recentHasUnit': 'expRatesChanged',
+        'recentProjected': 'expRatesChanged',
+        'minuteGain': 'expRatesChanged',
+        'threeMinuteAverage': 'expRatesChanged',
+        'totalExp': 'expRatesChanged',
+        'level': 'levelChanged',
+        'progress': 'levelChanged',
+        'progressKnown': 'levelChanged',
+        'eta': 'levelChanged',
+        'etaDetail': 'levelChanged',
+        'huntTime': 'clockChanged',
+        'huntTimeDetail': 'clockChanged',
+        'mesoChip': 'mesoChanged',
+        'mesoTone': 'mesoChanged',
+        'mesoRate': 'mesoChanged',
+        'mesoTip': 'mesoChanged',
+        'mesoNet': 'mesoChanged',
+        'mesoStatus': 'mesoChanged',
+        'mesoPrompt': 'mesoChanged',
+        'potionChip': 'potionChanged',
+        'potionTip': 'potionChanged',
+        'potionSummary': 'potionChanged',
+        'potionCost': 'potionChanged',
+        'potionCards': 'potionCardsChanged',
+        'expBars': 'expBarsChanged',
+        'goalChip': 'extraChipsChanged',
+        'buffChip': 'extraChipsChanged',
+        'mapChip': 'extraChipsChanged',
+        'recentAvailable': 'extraChipsChanged',
+    }
     DARK = {
         'text': '#f4f6f8', 'sub': '#abb4bf', 'muted': '#7f8995', 'shell': '#0a0b0e',
         'rail': '#0e1012', 'surface': '#141619', 'card': '#191d23', 'line': '#343a44',
@@ -89,12 +153,14 @@ class HudModel(QObject):
         return self._v[key]
 
     def set(self, **kw):
-        dirty = False
+        dirty_signals = set()
         for k, v in kw.items():
             if self._v[k] != v:
                 self._v[k] = v
-                dirty = True
-        if dirty:
+                dirty_signals.add(self._FIELD_SIGNALS[k])
+        if dirty_signals:
+            for name in dirty_signals:
+                getattr(self, name).emit()
             self.changed.emit()
 
     @Slot()
@@ -116,10 +182,13 @@ class HudModel(QObject):
             self.backend.include_recent()
 
     def set_preferences(self, **values):
+        theme_changed = values.get('resolvedTheme', self._preferences['resolvedTheme']) != self._preferences['resolvedTheme']
         updated = {**self._preferences, **values}
         if updated != self._preferences:
             self._preferences = updated
             self.preferencesChanged.emit()
+            if theme_changed:
+                self.skinChanged.emit()
 
     @Slot(str, 'QVariant')
     def changePreference(self, name, value):
@@ -177,61 +246,66 @@ class HudModel(QObject):
             # Hiding the panel unloads the delegate before the modal dialog runs.
             QTimer.singleShot(0, panel, lambda: self.backend.open_history_detail(panel, session_id))
 
+    @Slot(str)
+    def releasePanelCache(self, panel_name):
+        if self.backend is not None:
+            self.backend.release_panel_cache(panel_name)
+
     @Slot(result=bool)
     def prepareClose(self):
         return self.backend is None or self.backend.prepare_close()
 
-    live = Property(bool, lambda s: s._get('live'), notify=changed)
+    live = Property(bool, lambda s: s._get('live'), notify=liveChanged)
     preferences = Property('QVariantMap', lambda s: s._preferences, notify=preferencesChanged)
     skin = Property('QVariantMap', lambda s: s.LIGHT if s._preferences['resolvedTheme'] == 'light' else s.DARK,
-                    notify=preferencesChanged)
-    running = Property(bool, lambda s: s._get('running'), notify=changed)
-    staleAge = Property(int, lambda s: s._get('staleAge'), notify=changed)
-    statusText = Property(str, lambda s: s._get('statusText'), notify=changed)
-    statusTone = Property(str, lambda s: s._get('statusTone'), notify=changed)
-    statusDetail = Property(str, lambda s: s._get('statusDetail'), notify=changed)
-    recognitionDetail = Property(str, lambda s: s._get('recognitionDetail'), notify=changed)
-    observedExp = Property(str, lambda s: s._get('observedExp'), notify=changed)
-    expRemaining = Property(str, lambda s: s._get('expRemaining'), notify=changed)
-    expRemainingShort = Property(str, lambda s: s._get('expRemainingShort'), notify=changed)
-    expRemainingPercent = Property(str, lambda s: s._get('expRemainingPercent'), notify=changed)
-    average = Property(str, lambda s: s._get('average'), notify=changed)
-    averageTip = Property(str, lambda s: s._get('averageTip'), notify=changed)
-    recentSix = Property(str, lambda s: s._get('recentSix'), notify=changed)
-    recentFull = Property(str, lambda s: s._get('recentFull'), notify=changed)
-    recentHeading = Property(str, lambda s: s._get('recentHeading'), notify=changed)
-    recentTip = Property(str, lambda s: s._get('recentTip'), notify=changed)
-    recentHasUnit = Property(bool, lambda s: s._get('recentHasUnit'), notify=changed)
-    recentProjected = Property(bool, lambda s: s._get('recentProjected'), notify=changed)
-    recentAvailable = Property(bool, lambda s: s._get('recentAvailable'), notify=changed)
-    deltaText = Property(str, lambda s: s._get('deltaText'), notify=changed)
-    deltaDown = Property(bool, lambda s: s._get('deltaDown'), notify=changed)
-    level = Property(str, lambda s: s._get('level'), notify=changed)
-    progress = Property(float, lambda s: s._get('progress'), notify=changed)
-    progressKnown = Property(bool, lambda s: s._get('progressKnown'), notify=changed)
-    eta = Property(str, lambda s: s._get('eta'), notify=changed)
-    etaDetail = Property(str, lambda s: s._get('etaDetail'), notify=changed)
-    huntTime = Property(str, lambda s: s._get('huntTime'), notify=changed)
-    huntTimeDetail = Property(str, lambda s: s._get('huntTimeDetail'), notify=changed)
-    mesoChip = Property(str, lambda s: s._get('mesoChip'), notify=changed)
-    mesoTone = Property(str, lambda s: s._get('mesoTone'), notify=changed)
-    mesoRate = Property(str, lambda s: s._get('mesoRate'), notify=changed)
-    mesoTip = Property(str, lambda s: s._get('mesoTip'), notify=changed)
-    potionChip = Property(str, lambda s: s._get('potionChip'), notify=changed)
-    potionTip = Property(str, lambda s: s._get('potionTip'), notify=changed)
-    goalChip = Property(str, lambda s: s._get('goalChip'), notify=changed)
-    buffChip = Property(str, lambda s: s._get('buffChip'), notify=changed)
-    mapChip = Property(str, lambda s: s._get('mapChip'), notify=changed)
-    minuteGain = Property(str, lambda s: s._get('minuteGain'), notify=changed)
-    threeMinuteAverage = Property(str, lambda s: s._get('threeMinuteAverage'), notify=changed)
-    totalExp = Property(str, lambda s: s._get('totalExp'), notify=changed)
-    mesoNet = Property(str, lambda s: s._get('mesoNet'), notify=changed)
-    mesoStatus = Property(str, lambda s: s._get('mesoStatus'), notify=changed)
-    mesoPrompt = Property(str, lambda s: s._get('mesoPrompt'), notify=changed)
-    potionSummary = Property(str, lambda s: s._get('potionSummary'), notify=changed)
-    potionCost = Property(str, lambda s: s._get('potionCost'), notify=changed)
-    potionCards = Property('QVariantList', lambda s: s._get('potionCards'), notify=changed)
-    expBars = Property('QVariantList', lambda s: s._get('expBars'), notify=changed)
+                    notify=skinChanged)
+    running = Property(bool, lambda s: s._get('running'), notify=runningChanged)
+    staleAge = Property(int, lambda s: s._get('staleAge'), notify=statusChanged)
+    statusText = Property(str, lambda s: s._get('statusText'), notify=statusChanged)
+    statusTone = Property(str, lambda s: s._get('statusTone'), notify=statusChanged)
+    statusDetail = Property(str, lambda s: s._get('statusDetail'), notify=statusChanged)
+    recognitionDetail = Property(str, lambda s: s._get('recognitionDetail'), notify=statusChanged)
+    observedExp = Property(str, lambda s: s._get('observedExp'), notify=observedExpChanged)
+    expRemaining = Property(str, lambda s: s._get('expRemaining'), notify=observedExpChanged)
+    expRemainingShort = Property(str, lambda s: s._get('expRemainingShort'), notify=observedExpChanged)
+    expRemainingPercent = Property(str, lambda s: s._get('expRemainingPercent'), notify=observedExpChanged)
+    average = Property(str, lambda s: s._get('average'), notify=expRatesChanged)
+    averageTip = Property(str, lambda s: s._get('averageTip'), notify=expRatesChanged)
+    recentSix = Property(str, lambda s: s._get('recentSix'), notify=expRatesChanged)
+    recentFull = Property(str, lambda s: s._get('recentFull'), notify=expRatesChanged)
+    recentHeading = Property(str, lambda s: s._get('recentHeading'), notify=expRatesChanged)
+    recentTip = Property(str, lambda s: s._get('recentTip'), notify=expRatesChanged)
+    recentHasUnit = Property(bool, lambda s: s._get('recentHasUnit'), notify=expRatesChanged)
+    recentProjected = Property(bool, lambda s: s._get('recentProjected'), notify=expRatesChanged)
+    recentAvailable = Property(bool, lambda s: s._get('recentAvailable'), notify=extraChipsChanged)
+    deltaText = Property(str, lambda s: s._get('deltaText'), notify=expRatesChanged)
+    deltaDown = Property(bool, lambda s: s._get('deltaDown'), notify=expRatesChanged)
+    level = Property(str, lambda s: s._get('level'), notify=levelChanged)
+    progress = Property(float, lambda s: s._get('progress'), notify=levelChanged)
+    progressKnown = Property(bool, lambda s: s._get('progressKnown'), notify=levelChanged)
+    eta = Property(str, lambda s: s._get('eta'), notify=levelChanged)
+    etaDetail = Property(str, lambda s: s._get('etaDetail'), notify=levelChanged)
+    huntTime = Property(str, lambda s: s._get('huntTime'), notify=clockChanged)
+    huntTimeDetail = Property(str, lambda s: s._get('huntTimeDetail'), notify=clockChanged)
+    mesoChip = Property(str, lambda s: s._get('mesoChip'), notify=mesoChanged)
+    mesoTone = Property(str, lambda s: s._get('mesoTone'), notify=mesoChanged)
+    mesoRate = Property(str, lambda s: s._get('mesoRate'), notify=mesoChanged)
+    mesoTip = Property(str, lambda s: s._get('mesoTip'), notify=mesoChanged)
+    potionChip = Property(str, lambda s: s._get('potionChip'), notify=potionChanged)
+    potionTip = Property(str, lambda s: s._get('potionTip'), notify=potionChanged)
+    goalChip = Property(str, lambda s: s._get('goalChip'), notify=extraChipsChanged)
+    buffChip = Property(str, lambda s: s._get('buffChip'), notify=extraChipsChanged)
+    mapChip = Property(str, lambda s: s._get('mapChip'), notify=extraChipsChanged)
+    minuteGain = Property(str, lambda s: s._get('minuteGain'), notify=expRatesChanged)
+    threeMinuteAverage = Property(str, lambda s: s._get('threeMinuteAverage'), notify=expRatesChanged)
+    totalExp = Property(str, lambda s: s._get('totalExp'), notify=expRatesChanged)
+    mesoNet = Property(str, lambda s: s._get('mesoNet'), notify=mesoChanged)
+    mesoStatus = Property(str, lambda s: s._get('mesoStatus'), notify=mesoChanged)
+    mesoPrompt = Property(str, lambda s: s._get('mesoPrompt'), notify=mesoChanged)
+    potionSummary = Property(str, lambda s: s._get('potionSummary'), notify=potionChanged)
+    potionCost = Property(str, lambda s: s._get('potionCost'), notify=potionChanged)
+    potionCards = Property('QVariantList', lambda s: s._get('potionCards'), notify=potionCardsChanged)
+    expBars = Property('QVariantList', lambda s: s._get('expBars'), notify=expBarsChanged)
 
 
 def demo_tick(model, t):

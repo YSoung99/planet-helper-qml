@@ -1470,14 +1470,14 @@ class MeasurementCore:
             recent_previous = None
             collect_recent = getattr(self, 'collect_recent', lambda: False)
             psutil.cpu_percent()  # Prime sampling; the first result is not meaningful.
-            import mss
+            capture = None
             from PIL import Image, ImageOps
-            with mss.MSS() as capture:
+            try:
                 self.worker_ready = True
                 while not self.stop.is_set():
                     recent = not self.running
                     if recent and not collect_recent():
-                        self.stop.wait(.2); continue
+                        self.stop.wait(.5); continue
                     generation, region = self.generation, dict(self.region or {})
                     session = self.session
                     cycle_started = time.monotonic()
@@ -1502,6 +1502,7 @@ class MeasurementCore:
                             return interrupted
 
                         def take_frame(force=False, *, confirming=False):
+                            nonlocal capture
                             capture_started = time.monotonic()
                             capture_wall = time.time()
                             custom_capture = getattr(self, 'capture_frame', None)
@@ -1523,6 +1524,9 @@ class MeasurementCore:
                                     else:
                                         image = custom_capture(region)
                                 else:
+                                    if capture is None:
+                                        import mss
+                                        capture = mss.MSS().__enter__()
                                     image = capture_image(capture, region)
                             capture_finished = time.monotonic()
                             observed = (capture_started+capture_finished)/2
@@ -1530,7 +1534,11 @@ class MeasurementCore:
                                                image.info.get('window_region'), image.info.get('detected_level'),
                                                image.info.get('ui_kind'), image.info.get('capture_backend'), image.size)
                             pixels = np.asarray(image)
-                            orange = ((pixels[:,:,0]>130)&(pixels[:,:,1]>60)&(pixels[:,:,0]>pixels[:,:,1]*1.1)&(pixels[:,:,2]<80)).mean()
+                            r = pixels[:, :, 0]
+                            g = pixels[:, :, 1]
+                            orange = ((r > 130) & (g > 60)
+                                      & (r.astype(np.uint16) * 10 > g.astype(np.uint16) * 11)
+                                      & (pixels[:, :, 2] < 80)).mean()
                             blank = not usable_image(image)
                             if blank or orange>.02:
                                 value,score,raw,reused = None,0,'화면/설명창 가림 · 판독 보류',False
@@ -1741,6 +1749,12 @@ class MeasurementCore:
                                           'level_from':getattr(exc,'old',None),'level_to':getattr(exc,'level',None)}))
                     period = self.scan_period() if hasattr(self, 'scan_period') else self.target_seconds
                     self.stop.wait(max(0, period - (time.monotonic() - cycle_started)))
+            finally:
+                if capture is not None:
+                    try:
+                        capture.__exit__(None, None, None)
+                    except Exception:
+                        pass
         finally:
             backend = getattr(_capture_state,'backend',None)
             if backend is not None:

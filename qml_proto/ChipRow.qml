@@ -42,19 +42,41 @@ Item {
         model: row.chips.length
         Chip {
             visible: false
+            interactive: false
             key: row.chips[index].key; text: row.chips[index].text; tone: row.chips[index].tone
             maximumWidth: row.chips[index].maximumWidth ?? Infinity
-            onImplicitWidthChanged: { row.widths[index] = implicitWidth; row.rev++; }
-            Component.onCompleted: { row.widths[index] = implicitWidth; row.rev++; }
+            onImplicitWidthChanged: {
+                if (row.widths[index] !== implicitWidth) {
+                    row.widths[index] = implicitWidth;
+                    row.rev++;
+                }
+            }
+            Component.onCompleted: {
+                if (row.widths[index] !== implicitWidth) {
+                    row.widths[index] = implicitWidth;
+                    row.rev++;
+                }
+            }
         }
     }
     Chip {
         id: probe
         visible: false
+        interactive: false
         text: "+" + row.plan.folded
         tone: "mute"
-        onImplicitWidthChanged: { row.widths[-1] = implicitWidth; row.rev++; }
-        Component.onCompleted: { row.widths[-1] = implicitWidth; row.rev++; }
+        onImplicitWidthChanged: {
+            if (row.widths[-1] !== implicitWidth) {
+                row.widths[-1] = implicitWidth;
+                row.rev++;
+            }
+        }
+        Component.onCompleted: {
+            if (row.widths[-1] !== implicitWidth) {
+                row.widths[-1] = implicitWidth;
+                row.rev++;
+            }
+        }
     }
 
     Row {

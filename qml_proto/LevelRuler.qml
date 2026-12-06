@@ -10,19 +10,23 @@ Item {
     implicitHeight: 14
     height: 14
 
+    readonly property color litColor: hud.skin.accent
+    readonly property bool isLight: hud.preferences.resolvedTheme === "light"
+    readonly property color unlitMajor: isLight ? Qt.rgba(0.15, 0.22, 0.32, 0.45) : Qt.rgba(1, 1, 1, 0.32)
+    readonly property color unlitMinor: isLight ? Qt.rgba(0.15, 0.22, 0.32, 0.27) : Qt.rgba(1, 1, 1, 0.18)
+    readonly property real progressThreshold: known ? progress * ticks : -1
+
     Repeater {
         model: ruler.ticks + 1
         Rectangle {
             readonly property bool major: index % 5 === 0
-            readonly property bool lit: ruler.known && index / ruler.ticks * 100 <= ruler.progress
+            readonly property bool lit: ruler.known && index * 100 <= ruler.progressThreshold
             x: index * (ruler.width - 1.5) / ruler.ticks
             width: 1.5
             height: major ? 13 : 8
             y: ruler.height - height
             radius: 1
-            color: lit ? hud.skin.accent : hud.preferences.resolvedTheme === "light"
-                         ? Qt.rgba(0.15, 0.22, 0.32, major ? 0.45 : 0.27)
-                         : Qt.rgba(1, 1, 1, major ? 0.32 : 0.18)
+            color: lit ? ruler.litColor : (major ? ruler.unlitMajor : ruler.unlitMinor)
         }
     }
     Rectangle { // halo (box-shadow 0 0 0 3px)

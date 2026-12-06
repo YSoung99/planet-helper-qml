@@ -6,17 +6,40 @@ Item {
     id: tools
     required property Window host
 
+    property var _settings: null
+    property var _history: null
+    property var _advanced: null
+    property var _info: null
+
+    function ensureSettings() {
+        if (_settings === null) _settings = settingsComponent.createObject(tools)
+        return _settings
+    }
+    function ensureHistory() {
+        if (_history === null) _history = historyComponent.createObject(tools)
+        return _history
+    }
+    function ensureAdvanced() {
+        if (_advanced === null) _advanced = advancedComponent.createObject(tools)
+        return _advanced
+    }
+    function ensureInfo() {
+        if (_info === null) _info = infoComponent.createObject(tools)
+        return _info
+    }
+
     function openMenu(point) {
         context.x = point.x
         context.y = point.y
         context.open()
     }
-    function openSettings() { hud.presentPanel(settings, host) }
-    function openHistory() { hud.presentPanel(history, host) }
-    function openInfo() { hud.presentPanel(info, host) }
+    function openSettings() { hud.presentPanel(ensureSettings(), host) }
+    function openHistory() { hud.presentPanel(ensureHistory(), host) }
+    function openInfo() { hud.presentPanel(ensureInfo(), host) }
     function openAdvanced() {
-        advanced.actions = hud.advancedActions()
-        hud.presentPanel(advanced, host)
+        const panel = ensureAdvanced()
+        panel.actions = hud.advancedActions()
+        hud.presentPanel(panel, host)
     }
 
     Menu {
@@ -84,75 +107,84 @@ Item {
         Action { text: "닫기"; onTriggered: tools.host.close() }
     }
 
-    HudSettings {
-        id: settings
-        objectName: "hudSettings"
-        transientParent: tools.host
-        onAdvancedRequested: tools.openAdvanced()
+    Component {
+        id: settingsComponent
+        HudSettings {
+            objectName: "hudSettings"
+            transientParent: tools.host
+            onAdvancedRequested: tools.openAdvanced()
+        }
     }
-    HudHistory {
-        id: history
-        objectName: "hudHistory"
-        transientParent: tools.host
+    Component {
+        id: historyComponent
+        HudHistory {
+            objectName: "hudHistory"
+            transientParent: tools.host
+        }
     }
-    HudAdvanced {
-        id: advanced
-        objectName: "hudAdvanced"
-        transientParent: tools.host
+    Component {
+        id: advancedComponent
+        HudAdvanced {
+            objectName: "hudAdvanced"
+            transientParent: tools.host
+        }
     }
-    ToolWindow {
-        id: info
-        objectName: "hudRecognition"
-        title: "인식 상태"
-        width: 395; height: 310
-        transientParent: tools.host
-        body: Component {
-            ColumnLayout {
-                spacing: 10
-                ScrollView {
-                    id: diagnosticScroll
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    contentWidth: availableWidth
-                    clip: true
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                    Column {
-                        width: diagnosticScroll.availableWidth
-                        spacing: 10
-                        Text {
-                            width: parent.width
-                            text: hud.statusDetail || hud.statusText
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 14
-                            color: hud.statusTone === "warn" ? hud.skin.warning : hud.skin.text
-                        }
-                        Text {
-                            width: parent.width
-                            text: hud.observedExp ? hud.level + "  ·  " + hud.observedExp : "확인된 경험치 값 없음"
-                            font.pixelSize: 13
-                            color: hud.skin.sub
-                        }
-                        Text {
-                            width: parent.width
-                            visible: text !== ""
-                            text: hud.recognitionDetail
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 13
-                            color: hud.skin.sub
+    Component {
+        id: infoComponent
+        ToolWindow {
+            id: info
+            objectName: "hudRecognition"
+            title: "인식 상태"
+            width: 395; height: 310
+            transientParent: tools.host
+            body: Component {
+                ColumnLayout {
+                    spacing: 10
+                    ScrollView {
+                        id: diagnosticScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        contentWidth: availableWidth
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        Column {
+                            width: diagnosticScroll.availableWidth
+                            spacing: 10
+                            Text {
+                                width: parent.width
+                                text: hud.statusDetail || hud.statusText
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 14
+                                color: hud.statusTone === "warn" ? hud.skin.warning : hud.skin.text
+                            }
+                            Text {
+                                width: parent.width
+                                text: hud.observedExp ? hud.level + "  ·  " + hud.observedExp : "확인된 경험치 값 없음"
+                                font.pixelSize: 13
+                                color: hud.skin.sub
+                            }
+                            Text {
+                                width: parent.width
+                                visible: text !== ""
+                                text: hud.recognitionDetail
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 13
+                                color: hud.skin.sub
+                            }
                         }
                     }
-                }
-                Row {
-                    spacing: 8
-                    PillButton {
-                        label: "상세 진단"; enabled: hud.live
-                        onClicked: info.openUtility("info")
-                    }
-                    PillButton {
-                        label: "화면 기록 권한"; enabled: hud.live && Qt.platform.os === "osx"
-                        onClicked: info.openUtility("capturePermission")
+                    Row {
+                        spacing: 8
+                        PillButton {
+                            label: "상세 진단"; enabled: hud.live
+                            onClicked: info.openUtility("info")
+                        }
+                        PillButton {
+                            label: "화면 기록 권한"; enabled: hud.live && Qt.platform.os === "osx"
+                            onClicked: info.openUtility("capturePermission")
+                        }
                     }
                 }
             }

@@ -1106,6 +1106,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             return False
         self.recent_start_source = None
         self.recent_exp.clear()
+        self._last_meso_frame = None
         if hasattr(self, 'jev_frames'):
             self.jev_frames.clear()
         # Share a finished hunt right away; at app exit a daemon upload could be cut off.
@@ -1190,6 +1191,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             except HudNotFound:
                 if not recent:
                     self.note_missing_hud(generation, getattr(automatic, 'last_full', None))
+                automatic.last_full = None
                 raise
             self.jev_hud_missing = None
         else:
@@ -1428,7 +1430,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.apply_character_results(now)
         self.apply_buff_results(now)
         self.refresh_buff_warning(now)
-        self.apply_meso_results(now)
+        self._defer_compact_meso = True
+        try:
+            self.apply_meso_results(now)
+        finally:
+            self._defer_compact_meso = False
         self.apply_potion_results(now)
         self.check_efficiency_change()
         self.update_goal_alerts(now, gained)
@@ -1497,20 +1503,21 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             style.polish(self.toggle_button)
         self.update_recent_button(now)
         self.auto_measure_tick(now)
-        if self.preview_frame is not None and self.preview_frame[1] != self.preview_stamp:
-            frame, self.preview_stamp = self.preview_frame
-            frame = frame.convert('RGB')
-            qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
-            self.preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
-        if self.meso_preview_frame is not None and self.meso_preview_frame[1] != self.meso_preview_stamp:
-            frame, self.meso_preview_stamp = self.meso_preview_frame
-            frame = frame.convert('RGB')
-            qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
-            self.meso_preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.meso_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
-        if not self.compact:
-            # Any wrapped line (level-up outlook, meso rate, potions) may have grown this tick.
-            from display_panel import refit_if_clipped
-            refit_if_clipped(self)
+        if self.window.isVisible():
+            if self.preview_frame is not None and self.preview_frame[1] != self.preview_stamp:
+                frame, self.preview_stamp = self.preview_frame
+                frame = frame.convert('RGB')
+                qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
+                self.preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+            if self.meso_preview_frame is not None and self.meso_preview_frame[1] != self.meso_preview_stamp:
+                frame, self.meso_preview_stamp = self.meso_preview_frame
+                frame = frame.convert('RGB')
+                qimage = QImage(frame.tobytes(), frame.width, frame.height, frame.width*3, QImage.Format.Format_RGB888).copy()
+                self.meso_preview.setPixmap(QPixmap.fromImage(qimage).scaled(self.meso_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+            if not self.compact:
+                # Any wrapped line (level-up outlook, meso rate, potions) may have grown this tick.
+                from display_panel import refit_if_clipped
+                refit_if_clipped(self)
 
     def notify(self, text, now):
         """Shared alert path (goal reached, break time, buff expiring): status pill text for a while plus one beep."""
@@ -1544,7 +1551,8 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     def update_recent_button(self, now):
         available = (not self.running and self.collect_recent() and self.recent_exp.available(now)
                      and self.recent_exp.source[0] == self.generation)
-        self.recent_button.setEnabled(available)
+        if self.recent_button.isEnabled() != available:
+            self.recent_button.setEnabled(available)
         visible = not self.running and self.auto_hud and self.recent_recording
         if self.recent_button.isHidden() == visible:
             self.recent_button.setVisible(visible)
@@ -1552,11 +1560,12 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             resize(self)
         if available:
             first, last = self.recent_exp.points[0], self.recent_exp.points[-1]
-            self.recent_button.setToolTip(f'최근 {int(last[0]-first[0])}초 · {last[1][0]-first[1][0]:,} EXP로 측정을 시작해요')
+            tip = f'최근 {int(last[0]-first[0])}초 · {last[1][0]-first[1][0]:,} EXP로 측정을 시작해요'
         elif not self.recent_permission:
-            self.recent_button.setToolTip('측정 시작으로 화면 기록 권한을 확인해 주세요')
+            tip = '측정 시작으로 화면 기록 권한을 확인해 주세요'
         else:
-            self.recent_button.setToolTip('같은 창과 레벨에서 경험치 증가를 확인하면 포함할 수 있어요')
+            tip = '같은 창과 레벨에서 경험치 증가를 확인하면 포함할 수 있어요'
+        _set_tooltip(self.recent_button, tip)
 
     def save_config(self):
         try:

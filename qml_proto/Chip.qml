@@ -9,6 +9,7 @@ Rectangle {
     property string tone: ""
     property string detail: ""
     property real maximumWidth: Infinity
+    property bool interactive: true
 
     readonly property color toneColor: tone === "warn" ? "#ffb066"
         : tone === "meso" ? "#ffd36a" : tone === "ok" ? hud.skin.accent
@@ -23,8 +24,8 @@ Rectangle {
     border.color: tone === "warn" ? Qt.rgba(1, 176/255, 102/255, 0.45) : Qt.rgba(1, 1, 1, 0.14)
     Accessible.name: [key, text].filter(Boolean).join(" ")
     Accessible.description: detail
-    HoverHandler { id: hover }
-    ToolTip.visible: hover.hovered && (detail !== "" || valueText.truncated)
+    HoverHandler { id: hover; enabled: chip.interactive }
+    ToolTip.visible: chip.interactive && hover.hovered && (detail !== "" || valueText.truncated)
     ToolTip.text: detail || [key, text].filter(Boolean).join(" ")
 
     Rectangle { // inset 0 1px 0 rgba(255,255,255,.08)

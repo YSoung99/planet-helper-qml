@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Qt
 
 
 def trial_data_dir():
@@ -22,8 +22,19 @@ class LiveHud:
         # Native OCR and the controller both resolve their files from this directory.
         os.environ['PLANET_EXP_DATA_DIR'] = str(data_dir)
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import goals
+        import potions
         import tracker
+        from qt_controller import level_outlook, short_exp
+        from records_backup import atomic_write_json
         from unified_data import DataLock
+
+        self._goals = goals
+        self._potions = potions
+        self._tracker = tracker
+        self._level_outlook = level_outlook
+        self._short_exp = short_exp
+        self._atomic_write_json = atomic_write_json
 
         if sys.platform == 'darwin':
             from mac_app import Controller
@@ -46,12 +57,19 @@ class LiveHud:
         self._advanced_menu = None
         self._advanced_actions = {}
         self._native_state = None
+        self._pref_state = None
+        self._exp_bars_key = None
+        self._exp_bars_value = []
+        self._icon_uri_cache = {}
+        self._potion_cards_key = None
+        self._potion_cards_value = []
         self._saved_window = self.load_window(data_dir)
         self.lock = DataLock(data_dir)
         if not self.lock.acquire():
             raise RuntimeError('QML 시험판이 이미 실행 중이에요.')
         try:
             self.controller = TrialController(application, start_worker=False, restore=True, start_repeat=False)
+            self.controller.timer.setTimerType(Qt.TimerType.CoarseTimer)
             self.controller.potion_reader.capture_previews = True
             self.controller.recent_permission = self.controller.has_background_capture_permission()
             self.worker = threading.Thread(target=self.controller.worker, name='qml-capture', daemon=True)
@@ -120,27 +138,22 @@ class LiveHud:
             self.position_timer.start()
 
     def save_window(self):
-        from records_backup import atomic_write_json
-        import tracker
-
         if self.window is None:
             return
         state = {'position': [self.window.x(), self.window.y()], 'compact': self.window.property('compact')}
         if state == self._saved_window:
             return
         try:
-            atomic_write_json(self.lock.base / 'qml-window.json', state)
+            self._atomic_write_json(self.lock.base / 'qml-window.json', state)
             self._saved_window = state
         except OSError as exc:
-            tracker.log_error('QML 창 위치 저장', exc)
+            self._tracker.log_error('QML 창 위치 저장', exc)
 
     def schedule_native_window(self, *_):
         if self.window is not None and not self.closed:
             QTimer.singleShot(0, self.window, self.apply_native_window)
 
     def apply_native_window(self):
-        import tracker
-
         if self.closed:
             return
         c = self.controller
@@ -160,23 +173,37 @@ class LiveHud:
                 from linux_app import apply_kwin_blur
                 glass = bool(apply_kwin_blur(window, 22))
         except Exception as exc:
-            tracker.log_error('QML 창 효과', exc)
+            self._tracker.log_error('QML 창 효과', exc)
         self.hud.set_preferences(nativeGlass=glass)
+
+    def _update_timer_cadence(self):
+        timer = self.controller.timer
+        if not timer.isActive():
+            return
+        c = self.controller
+        active = c.running or not c.events.empty() or (c.session.started is not None and c.session.ended is None)
+        target = 250 if active else 1000
+        if timer.interval() != target:
+            timer.setInterval(target)
 
     def toggle(self):
         self.controller.toggle()
         self.sync()
+        self._update_timer_cadence()
 
     def reset(self):
         self.controller.reset()
         self.sync()
+        self._update_timer_cadence()
 
     def include_recent(self):
         self.controller.start_with_recent()
         self.sync()
+        self._update_timer_cadence()
 
     def set_preference(self, name, value):
-        import goals
+        goals = self._goals
+        tracker = self._tracker
 
         c = self.controller
         toggles = {
@@ -195,7 +222,6 @@ class LiveHud:
         elif name == 'theme':
             c.set_theme(str(value))
         elif name == 'manualLevel':
-            import tracker
             level = int(value)
             if not c.auto_hud and level in tracker.EXP_TABLE:
                 c.level_var.set(level)
@@ -205,7 +231,7 @@ class LiveHud:
         self.sync()
 
     def set_goal(self, text, reusable):
-        import goals
+        goals = self._goals
 
         c = self.controller
         try:
@@ -373,6 +399,10 @@ class LiveHud:
             'active': clock(summary['active']),
         }
 
+    def release_panel_cache(self, name):
+        if name == 'history':
+            self.history_rows = None
+
     def prepare_close(self):
         if self.closed:
             return True
@@ -389,16 +419,33 @@ class LiveHud:
     def dispose(self):
         controller = getattr(self, 'controller', None)
         try:
-            if controller is not None and not self.closed:
-                controller.shutdown(quit_application=False)
+            if controller is not None:
+                try:
+                    controller.timer.timeout.disconnect(self.sync)
+                except (RuntimeError, TypeError):
+                    pass
+                if not self.closed:
+                    controller.shutdown(quit_application=False)
             worker = getattr(self, 'worker', None)
             if worker is not None and worker.is_alive():
                 worker.join(timeout=6)
         finally:
+            if self._advanced_menu is not None:
+                self._advanced_menu.deleteLater()
+                self._advanced_menu = None
+            self._advanced_actions.clear()
+            self.history_rows = None
+            self.window = None
+            self.updates = None
+            if controller is not None and getattr(controller, 'window', None) is not None:
+                try:
+                    controller.window.deleteLater()
+                except RuntimeError:
+                    pass
             self.lock.close()
 
     def level_forecast(self, session, now, stale_age):
-        from qt_controller import level_outlook
+        level_outlook = self._level_outlook
 
         if session.blocked or not session.samples:
             return '—', ''
@@ -420,24 +467,40 @@ class LiveHud:
         return (outlook['eta'], f"{outlook['detail']} · {basis}") if outlook['eta'] else ('—', '')
 
     def potion_cards(self, now):
-        import potions
-
+        potions = self._potions
         controller = self.controller
         session = controller.session
         slots = controller.potion_slots
         previews = controller.potion_reader.preview_icons(slots)
+        items = session.potions.items
+        active_elapsed = session.active_elapsed(now) if session.started is not None else 0.0
+        minutes = session.potions.minutes_left(active_elapsed)
+        key = (
+            session.session_id,
+            tuple((name, item['end'], item['used'], item.get('auto')) for name, item in items.items()),
+            tuple((slot['name'], slot.get('icon')) for slot in slots),
+            tuple(sorted(previews.items())),
+            tuple((name, potions.format_minutes(mins)) for name, mins in sorted(minutes.items())),
+        )
+        if key == self._potion_cards_key:
+            return self._potion_cards_value
         configured = {slot['name']: slot for slot in slots}
-        minutes = session.potions.minutes_left(session.active_elapsed(now))
         cards = []
-        for name, item in session.potions.items.items():
+        for name, item in items.items():
             if item['end'] is None or (item.get('auto') and not item['used'] and name not in configured):
                 continue
             icon = previews.get(name, '')
             registered = configured.get(name, {}).get('icon')
             if not icon and registered:
-                source = potions.icon_path(registered, self.lock.base)
-                if source.is_file():
-                    icon = source.as_uri()
+                cached_uri = self._icon_uri_cache.get(registered)
+                if cached_uri is None:
+                    source = potions.icon_path(registered, self.lock.base)
+                    if source.is_file():
+                        cached_uri = source.as_uri()
+                        self._icon_uri_cache[registered] = cached_uri
+                    else:
+                        cached_uri = ''
+                icon = cached_uri
             remaining = minutes.get(name)
             cards.append({
                 'name': name, 'icon': icon, 'count': f"{item['end']:,}",
@@ -445,28 +508,46 @@ class LiveHud:
                            else f"사용 {item['used']:,}개"),
                 'low': remaining is not None and remaining <= potions.LOW_SUPPLY_MINUTES,
             })
+        self._potion_cards_key = key
+        self._potion_cards_value = cards
         return cards
 
     def sync(self):
-        import goals
-        import tracker
-        from qt_controller import short_exp
+        goals = self._goals
+        tracker = self._tracker
+        short_exp = self._short_exp
 
         c = self.controller
-        self.hud.set_preferences(
-            pinned=c.always_on_top, opacity=round(c.window_opacity * 100),
-            autoMeasure=c.auto_measure, recent=c.recent_recording,
-            burning=c.burning, buffWarning=c.buff_warn,
-            breakMinutes=c.goal_alerts.break_minutes, breakChoices=list(goals.BREAK_CHOICES),
-            goal=goals.format_goal(c.goal_alerts.goal) if c.goal_alerts.goal else '',
-            goalReusable=bool(c.goal_alerts.default_goal), character=c.current_character or '',
-            autoHud=c.auto_hud, manualLevel=c.session.level,
-            theme=c.theme, resolvedTheme=c.resolved_theme,
-            jev=c.jev_enabled, jevFullScreen=c.jev_full_screen,
-            repeatEnabled=bool(c.key_repeat.state.get('enabled')),
-            repeatReady=c.repeat_button.isEnabled(), repeatStatus=c.repeat_status.text(),
-            updateSupported=self.update_supported(), updateAvailable=bool(self.updates and self.updates.release),
+        goal_val = c.goal_alerts.goal
+        opacity = round(c.window_opacity * 100)
+        repeat_enabled = bool(c.key_repeat.state.get('enabled'))
+        repeat_ready = c.repeat_button.isEnabled()
+        repeat_status = c.repeat_status.text()
+        update_supported = self.update_supported()
+        update_available = bool(self.updates and self.updates.release)
+        pref_state = (
+            c.always_on_top, opacity, c.auto_measure, c.recent_recording, c.burning, c.buff_warn,
+            c.goal_alerts.break_minutes, goal_val, bool(c.goal_alerts.default_goal),
+            c.current_character or '', c.auto_hud, c.session.level, c.theme, c.resolved_theme,
+            c.jev_enabled, c.jev_full_screen, repeat_enabled, repeat_ready, repeat_status,
+            update_supported, update_available,
         )
+        if pref_state != self._pref_state:
+            self._pref_state = pref_state
+            self.hud.set_preferences(
+                pinned=c.always_on_top, opacity=opacity,
+                autoMeasure=c.auto_measure, recent=c.recent_recording,
+                burning=c.burning, buffWarning=c.buff_warn,
+                breakMinutes=c.goal_alerts.break_minutes, breakChoices=list(goals.BREAK_CHOICES),
+                goal=goals.format_goal(goal_val) if goal_val else '',
+                goalReusable=bool(c.goal_alerts.default_goal), character=c.current_character or '',
+                autoHud=c.auto_hud, manualLevel=c.session.level,
+                theme=c.theme, resolvedTheme=c.resolved_theme,
+                jev=c.jev_enabled, jevFullScreen=c.jev_full_screen,
+                repeatEnabled=repeat_enabled,
+                repeatReady=repeat_ready, repeatStatus=repeat_status,
+                updateSupported=update_supported, updateAvailable=update_available,
+            )
         session = c.session
         reading = session.last
         if session.restored and session.rows and reading and reading[0] < 0:
@@ -540,7 +621,18 @@ class LiveHud:
             if not label.isHidden() and label.text()
         )
         bars = c.exp_bars.values if has_reading else []
-        tallest = max(1, max(bars, default=0))
+        bars_key = (has_reading, tuple(bars))
+        if bars_key != self._exp_bars_key:
+            self._exp_bars_key = bars_key
+            if bars:
+                tallest = max(1, max(bars))
+                n_bars = len(bars)
+                self._exp_bars_value = [
+                    {'height': max(3, 22 * value / tallest), 'low': low, 'recent': i >= n_bars - 6}
+                    for i, (value, low) in enumerate(zip(bars, c.exp_bars.low_flags()))
+                ]
+            else:
+                self._exp_bars_value = []
         self.hud.set(
             running=c.running,
             statusText=status,
@@ -561,10 +653,7 @@ class LiveHud:
             huntTime=c.timer_label.text() if session.started is not None else '00:00:00',
             huntTimeDetail=c.time_info.text(),
             totalExp=c.total_label.text() if has_reading else '—',
-            expBars=[
-                {'height': max(3, 22 * value / tallest), 'low': low, 'recent': i >= len(bars) - 6}
-                for i, (value, low) in enumerate(zip(bars, c.exp_bars.low_flags()))
-            ],
+            expBars=self._exp_bars_value,
             mesoChip=c.compact_meso_chip.text().strip() or '메소 대기',
             mesoTone=c.compact_meso_chip.property('tone') or '',
             mesoRate=c.meso_rate_pill.text() if not c.meso_rate_pill.isHidden() else '',
@@ -583,3 +672,4 @@ class LiveHud:
             recentAvailable=c.recent_button.isEnabled(),
             **exp_fields,
         )
+        self._update_timer_cadence()

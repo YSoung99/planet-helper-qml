@@ -13,7 +13,7 @@ QML_DIR = ROOT / 'qml_proto'
 if str(QML_DIR) not in sys.path:
     sys.path.insert(0, str(QML_DIR))
 
-from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QUrl
+from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QUrl, Qt
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -172,6 +172,70 @@ class QmlHudStaleTests(unittest.TestCase):
         finally:
             del win, engine
 
+    def test_clock_tick_does_not_recreate_potion_delegates_or_emit_unrelated_signals(self):
+        engine, win, model = self._load(compact=False)
+        try:
+            model.set(
+                huntTime='00:05:00',
+                potionCards=[
+                    {'name': 'HP 물약', 'icon': '', 'count': '120', 'detail': '사용 3개', 'low': False},
+                    {'name': 'MP 물약', 'icon': '', 'count': '45', 'detail': '8분 남음', 'low': True},
+                ],
+                expBars=[{'height': 12, 'low': False, 'recent': True}],
+            )
+            self.app.processEvents()
+            grid = _find(win, 'detailedPotionCards')
+            self.assertIsNotNone(grid)
+            before = [ch for ch in grid.childItems() if ch.metaObject().className().startswith('QQuickRectangle')]
+            self.assertEqual(len(before), 2)
+
+            counts = {
+                name: 0 for name in (
+                    'clockChanged', 'potionCardsChanged', 'expBarsChanged',
+                    'expRatesChanged', 'levelChanged', 'preferencesChanged', 'skinChanged',
+                )
+            }
+            for name in counts:
+                getattr(model, name).connect(lambda n=name: counts.__setitem__(n, counts[n] + 1))
+
+            model.set(huntTime='00:05:01')
+            self.app.processEvents()
+            after = [ch for ch in grid.childItems() if ch.metaObject().className().startswith('QQuickRectangle')]
+            self.assertEqual(before, after)
+            self.assertEqual(counts['clockChanged'], 1)
+            for other in ('potionCardsChanged', 'expBarsChanged', 'expRatesChanged', 'levelChanged'):
+                self.assertEqual(counts[other], 0)
+
+            model.set_preferences(pinned=False)
+            self.assertEqual(counts['preferencesChanged'], 1)
+            self.assertEqual(counts['skinChanged'], 0)
+            model.set_preferences(resolvedTheme='light')
+            self.assertEqual(counts['preferencesChanged'], 2)
+            self.assertEqual(counts['skinChanged'], 1)
+        finally:
+            del win, engine
+
+    def test_inactive_view_and_tool_windows_are_lazily_loaded(self):
+        engine, win, _ = self._load(compact=False)
+        try:
+            self.assertIsNone(_find(win, 'compactCard'))
+            self.assertIsNone(_find(win, 'compactView').property('item'))
+            for panel_name in ('hudSettings', 'hudHistory', 'hudAdvanced', 'hudRecognition'):
+                self.assertIsNone(_find(win, panel_name))
+
+            win.setProperty('compact', True)
+            self.app.processEvents()
+            self.assertIsNotNone(_find(win, 'compactCard'))
+            self.assertIsNone(_find(win, 'detailedView').property('item'))
+        finally:
+            del win, engine
+
+    def test_qml_files_do_not_use_multieffect(self):
+        for qml_path in sorted(QML_DIR.glob('*.qml')):
+            content = qml_path.read_text(encoding='utf-8')
+            self.assertNotIn('QtQuick.Effects', content, msg=qml_path.name)
+            self.assertNotIn('MultiEffect', content, msg=qml_path.name)
+
 
 class QmlLiveStatusTests(unittest.TestCase):
     @classmethod
@@ -282,6 +346,63 @@ class QmlLiveStatusTests(unittest.TestCase):
         eta, detail = self.live.level_forecast(session, 320, 0)
         self.assertNotEqual(eta, '—')
         self.assertIn('누적 기준', detail)
+
+    def test_memory_hygiene_and_adaptive_timer(self):
+        from PIL import Image
+        import auto_hud
+
+        full_img = Image.new('RGB', (400, 200), (10, 20, 30))
+        full_img.info.update(window_id=1, content_points=(400, 200))
+        hud = auto_hud.Hud(
+            170, (1000, 10.0),
+            {'left': 0.1, 'top': 0.9, 'width': 0.3, 'height': 0.05, 'reference_aspect': 2.0},
+            {'left': 0.02, 'top': 0.9, 'width': 0.05, 'height': 0.05, 'reference_aspect': 2.0},
+            1, (400, 200), 'new',
+        )
+        client = SimpleNamespace(snapshot=lambda **_: full_img)
+        locator = SimpleNamespace(locate=lambda img, **_: hud)
+        clock_now = [10.0]
+        auto_cap = auto_hud.AutomaticCapture(client, locator, clock=lambda: clock_now[0])
+        with self.assertRaises(auto_hud.HudNotFound):
+            auto_cap._rediscover(10.0, 170, False, False)
+        clock_now[0] = 10.5
+        with self.assertRaises(auto_hud.HudNotFound):
+            auto_cap._rediscover(10.5, 170, False, False)
+        clock_now[0] = 11.0
+        img = auto_cap._rediscover(11.0, 170, False, False)
+        self.assertIsNotNone(img)
+        self.assertIsNone(auto_cap.last_full)
+
+        self.c.jev_enabled = False
+        self.c.meso_reader.read = lambda frame, stamp: 12345
+        self.c.meso_capture_lock.acquire()
+        self.c.read_meso_frame(self.c.generation, 100.0, full_img, 1, '')
+        self.assertIsNone(getattr(self.c, '_last_meso_frame', None))
+        queued = self.c.meso_results.get_nowait()
+        self.assertIsNone(queued[5])
+
+        self.assertEqual(self.c.timer.timerType(), Qt.TimerType.CoarseTimer)
+        self.assertFalse(self.c.timer.isActive())
+        self.live.sync()
+        self.assertFalse(self.c.timer.isActive())
+
+        self.c.timer.start(200)
+        try:
+            self.c.running = False
+            self.c.session.ended = 1.0
+            self.live.sync()
+            self.assertEqual(self.c.timer.interval(), 1000)
+
+            self.c.running = True
+            self.live.sync()
+            self.assertEqual(self.c.timer.interval(), 250)
+        finally:
+            self.c.timer.stop()
+
+        self.model.backend = self.live
+        self.live.history_rows = [{'session_id': 's1'}]
+        self.model.releasePanelCache('history')
+        self.assertIsNone(self.live.history_rows)
 
 
 if __name__ == '__main__':

@@ -281,6 +281,9 @@ Column {
                             anchors.verticalCenter: parent.verticalCenter
                             width: potion.modelData.icon ? 23 : 0
                             height: 23
+                            cache: true
+                            sourceSize.width: 46
+                            sourceSize.height: 46
                             asynchronous: false
                             fillMode: Image.PreserveAspectFit
                             source: potion.modelData.icon
