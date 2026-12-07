@@ -236,6 +236,27 @@ class QmlHudStaleTests(unittest.TestCase):
             self.assertNotIn('QtQuick.Effects', content, msg=qml_path.name)
             self.assertNotIn('MultiEffect', content, msg=qml_path.name)
 
+    def test_close_button_centers_over_rail_and_pill_highlight_stays_inside_caps(self):
+        for compact, expected_rail_center in ((False, 32.0), (True, 27.0)):
+            with self.subTest(compact=compact):
+                engine, win, _ = self._load(compact=compact)
+                try:
+                    close = _find(win, 'close')
+                    self.assertAlmostEqual(
+                        close.property('x') + close.property('width') / 2.0,
+                        expected_rail_center,
+                        places=2,
+                    )
+                    measure = _find(win, 'compactMeasure' if compact else 'detailedMeasure')
+                    bg = measure.property('background')
+                    sheen = bg.childItems()[-1]
+                    btn_h = float(measure.property('height'))
+                    btn_w = float(measure.property('width'))
+                    self.assertAlmostEqual(float(sheen.property('x')), btn_h / 2.0, places=2)
+                    self.assertAlmostEqual(float(sheen.property('width')), max(0.0, btn_w - btn_h), places=2)
+                finally:
+                    del win, engine
+
 
 class QmlLiveStatusTests(unittest.TestCase):
     @classmethod

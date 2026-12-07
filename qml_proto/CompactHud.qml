@@ -186,7 +186,7 @@ Window {
     HudIconButton {
         objectName: "close"
         visible: win.rail
-        x: win.narrow ? 13 : 9; y: 7; width: 23; height: 23
+        x: 10 + ((win.narrow ? 34 : 44) - width) / 2; y: 6; width: 24; height: 24
         iconSize: 13
         destructive: true
         text: "닫기"

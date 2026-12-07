@@ -43,7 +43,7 @@ Button {
             }
         }
         Rectangle {
-            x: height / 2; y: 1; width: parent.width - 14; height: 1
+            x: parent.height / 2; y: 1; width: Math.max(0, parent.width - parent.height); height: 1
             color: Qt.rgba(1, 1, 1, btn.primary ? 0.6 : 0.12)
         }
     }
