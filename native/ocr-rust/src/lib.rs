@@ -1,7 +1,11 @@
-use image::{imageops, Rgb, RgbImage};
+use image::{imageops, RgbImage};
 use ort::{
     environment::Environment,
-    session::{builder::GraphOptimizationLevel, Session},
+    ep,
+    session::{
+        builder::{AutoDevicePolicy, GraphOptimizationLevel},
+        Session,
+    },
     value::Tensor,
 };
 use pyo3::{
@@ -10,6 +14,7 @@ use pyo3::{
 };
 use regex::Regex;
 use std::{
+    borrow::Cow,
     path::Path,
     sync::{LazyLock, Mutex, OnceLock},
 };
@@ -25,12 +30,22 @@ struct Model {
     alphabet: Vec<String>,
 }
 
+static NORM_LUT: LazyLock<[f32; 256]> =
+    LazyLock::new(|| std::array::from_fn(|v| (f32::from(v as u8) / 255.0 - 0.5) / 0.5));
+
 impl Model {
     fn load(environment: &Environment, path: &Path) -> Result<Self, Failure> {
+        let intra_threads = if cfg!(target_os = "macos") { 1 } else { 2 };
         let session = Session::builder(environment)?
+            .with_auto_device(AutoDevicePolicy::PreferCPU)
+            .map_err(|error| error.to_string())?
+            .with_execution_providers([ep::CPU::default().with_arena_allocator(true).build()])
+            .map_err(|error| error.to_string())?
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(|error| error.to_string())?
-            .with_intra_threads(2)
+            .with_memory_pattern(false)
+            .map_err(|error| error.to_string())?
+            .with_intra_threads(intra_threads)
             .map_err(|error| error.to_string())?
             .with_inter_threads(1)
             .map_err(|error| error.to_string())?
@@ -63,12 +78,19 @@ impl Model {
         // and erases the thin classic HUD strokes before inference.
         let resized = resize_linear(image, resized_width as u32, MODEL_HEIGHT as u32);
         let plane = MODEL_HEIGHT * width;
+        let norm = &*NORM_LUT;
         let mut input = vec![0.0_f32; 3 * plane];
-        for (x, y, rgb) in resized.enumerate_pixels() {
-            let offset = y as usize * width + x as usize;
-            for channel in 0..3 {
+        let (r_plane, gb_plane) = input.split_at_mut(plane);
+        let (g_plane, b_plane) = gb_plane.split_at_mut(plane);
+        let src_row_bytes = resized_width * 3;
+        for (y, row) in resized.as_raw().chunks_exact(src_row_bytes).enumerate() {
+            let dst_offset = y * width;
+            for (x, rgb) in row.chunks_exact(3).enumerate() {
+                let offset = dst_offset + x;
                 // Callers pass RGB arrays to both NativeOcr and RapidOCR.
-                input[channel * plane + offset] = (f32::from(rgb[channel]) / 255.0 - 0.5) / 0.5;
+                r_plane[offset] = norm[usize::from(rgb[0])];
+                g_plane[offset] = norm[usize::from(rgb[1])];
+                b_plane[offset] = norm[usize::from(rgb[2])];
             }
         }
         let tensor = Tensor::from_array(([1, 3, MODEL_HEIGHT, width], input.into_boxed_slice()))?;
@@ -82,27 +104,48 @@ impl Model {
 }
 
 fn resize_linear(image: &RgbImage, width: u32, height: u32) -> RgbImage {
-    fn coordinate(index: u32, source: u32, target: u32) -> (u32, u32, i64) {
+    fn coordinate(index: u32, source: u32, target: u32) -> (usize, usize, i64) {
         let position = (f64::from(index) + 0.5) * f64::from(source) / f64::from(target) - 0.5;
         let left = position.floor();
         let fraction = ((position - left) * 2048.0).round_ties_even() as i64;
         (
-            left.max(0.0).min(f64::from(source - 1)) as u32,
-            (left + 1.0).max(0.0).min(f64::from(source - 1)) as u32,
+            left.max(0.0).min(f64::from(source - 1)) as usize,
+            (left + 1.0).max(0.0).min(f64::from(source - 1)) as usize,
             fraction,
         )
     }
-    RgbImage::from_fn(width, height, |x, y| {
-        let (x0, x1, fx) = coordinate(x, image.width(), width);
-        let (y0, y1, fy) = coordinate(y, image.height(), height);
-        Rgb(std::array::from_fn(|c| {
-            let top =
-                i64::from(image[(x0, y0)][c]) * (2048 - fx) + i64::from(image[(x1, y0)][c]) * fx;
-            let bottom =
-                i64::from(image[(x0, y1)][c]) * (2048 - fx) + i64::from(image[(x1, y1)][c]) * fx;
-            ((top * (2048 - fy) + bottom * fy + (1 << 21)) >> 22) as u8
-        }))
-    })
+    let src_w = image.width();
+    let src_h = image.height();
+    let src_stride = src_w as usize * 3;
+    let src = image.as_raw();
+    let x_lut: Vec<(usize, usize, i64)> = (0..width)
+        .map(|x| {
+            let (x0, x1, fx) = coordinate(x, src_w, width);
+            (x0 * 3, x1 * 3, fx)
+        })
+        .collect();
+    let y_lut: Vec<(usize, usize, i64)> = (0..height)
+        .map(|y| {
+            let (y0, y1, fy) = coordinate(y, src_h, height);
+            (y0 * src_stride, y1 * src_stride, fy)
+        })
+        .collect();
+    let mut out = Vec::with_capacity(width as usize * height as usize * 3);
+    for &(y0_off, y1_off, fy) in &y_lut {
+        let row0 = &src[y0_off..y0_off + src_stride];
+        let row1 = &src[y1_off..y1_off + src_stride];
+        let fy_inv = 2048 - fy;
+        for &(x0_off, x1_off, fx) in &x_lut {
+            let fx_inv = 2048 - fx;
+            for c in 0..3 {
+                let top = i64::from(row0[x0_off + c]) * fx_inv + i64::from(row0[x1_off + c]) * fx;
+                let bottom =
+                    i64::from(row1[x0_off + c]) * fx_inv + i64::from(row1[x1_off + c]) * fx;
+                out.push(((top * fy_inv + bottom * fy + (1 << 21)) >> 22) as u8);
+            }
+        }
+    }
+    RgbImage::from_raw(width, height, out).unwrap()
 }
 
 fn decode(probabilities: &[f32], alphabet: &[String]) -> (String, f64) {
@@ -180,29 +223,43 @@ fn enhance(image: &RgbImage, filter: Filter) -> RgbImage {
     if matches!(filter, Filter::Color) {
         return image.clone();
     }
-    let mut pixels = Vec::with_capacity((image.width() * image.height()) as usize);
-    let (mut low, mut high) = (255, 0);
-    for &Rgb([r, g, b]) in image.pixels() {
+    let raw = image.as_raw();
+    let mut pixels = Vec::with_capacity(raw.len() / 3);
+    let (mut low, mut high) = (255u8, 0u8);
+    for rgb in raw.chunks_exact(3) {
         let value = match filter {
             Filter::Color => unreachable!(),
             Filter::Gray => {
-                ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 + 500) / 1000) as u8
+                ((u32::from(rgb[0]) * 299 + u32::from(rgb[1]) * 587 + u32::from(rgb[2]) * 114 + 500)
+                    / 1000) as u8
             }
-            Filter::Neutral => r.min(g).min(b),
+            Filter::Neutral => rgb[0].min(rgb[1]).min(rgb[2]),
         };
         low = low.min(value);
         high = high.max(value);
         pixels.push(value);
     }
-    RgbImage::from_fn(image.width(), image.height(), |x, y| {
-        let value = pixels[(y * image.width() + x) as usize];
-        let mapped = if high == low {
-            value
-        } else {
-            (u16::from(value - low) * 255 / u16::from(high - low)) as u8
-        };
-        Rgb([mapped; 3])
-    })
+    let lut: [u8; 256] = if high == low {
+        std::array::from_fn(|v| v as u8)
+    } else {
+        let span = u16::from(high - low);
+        std::array::from_fn(|v| {
+            let val = v as u8;
+            if val < low {
+                0
+            } else if val >= high {
+                255
+            } else {
+                (u16::from(val - low) * 255 / span) as u8
+            }
+        })
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    for value in pixels {
+        let mapped = lut[usize::from(value)];
+        out.extend_from_slice(&[mapped, mapped, mapped]);
+    }
+    RgbImage::from_raw(image.width(), image.height(), out).unwrap()
 }
 
 fn effective_scale(height: u32, scale: u32) -> u32 {
@@ -214,14 +271,17 @@ fn effective_scale(height: u32, scale: u32) -> u32 {
 
 fn prepare(image: &RgbImage, filter: Filter, scale: u32) -> RgbImage {
     let eff = effective_scale(image.height(), scale);
-    let enhanced = enhance(image, filter);
-    let enlarged = if eff > 1 {
-        imageops::resize(
-            &enhanced,
+    let enhanced: Cow<'_, RgbImage> = match filter {
+        Filter::Color => Cow::Borrowed(image),
+        other => Cow::Owned(enhance(image, other)),
+    };
+    let enlarged: Cow<'_, RgbImage> = if eff > 1 {
+        Cow::Owned(imageops::resize(
+            enhanced.as_ref(),
             image.width() * eff,
             image.height() * eff,
             imageops::FilterType::CatmullRom,
-        )
+        ))
     } else {
         enhanced
     };
@@ -230,7 +290,7 @@ fn prepare(image: &RgbImage, filter: Filter, scale: u32) -> RgbImage {
         enlarged.width() + 2 * margin,
         enlarged.height() + 2 * margin,
     );
-    imageops::replace(&mut padded, &enlarged, i64::from(margin), i64::from(margin));
+    imageops::replace(&mut padded, enlarged.as_ref(), i64::from(margin), i64::from(margin));
     padded
 }
 
@@ -582,6 +642,26 @@ impl Recognizer {
         .map_err(runtime_error)
     }
 
+    fn text_fast(
+        &self,
+        py: Python<'_>,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> PyResult<Option<(String, f64)>> {
+        let image = from_rgb(rgb, width, height)?;
+        py.detach(|| {
+            self.models
+                .lock()
+                .map_err(|_| "OCR session poisoned".into())
+                .and_then(|mut model| match model.fast.as_mut() {
+                    Some(fast) => fast.read(&image, 320).map(Some),
+                    None => Ok(None),
+                })
+        })
+        .map_err(runtime_error)
+    }
+
     #[pyo3(signature = (rgb, width, height, total=None, allow_fast=true))]
     fn experience(
         &self,
@@ -628,6 +708,7 @@ fn _planet_ocr(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
 
     #[test]
     fn python_parser_noise_requires_a_matching_total() {
@@ -859,5 +940,97 @@ mod tests {
             0.0, 0.9, 0.1, 0.0, 0.8, 0.2, 0.9, 0.1, 0.0, 0.0, 0.9, 0.1, 0.0, 0.1, 0.9,
         ];
         assert_eq!(decode(&steps, &chars), ("112".to_owned(), 0.9));
+    }
+
+    #[test]
+    fn linear_resize_lut_matches_reference_formula() {
+        fn ref_coord(index: u32, source: u32, target: u32) -> (u32, u32, i64) {
+            let position = (f64::from(index) + 0.5) * f64::from(source) / f64::from(target) - 0.5;
+            let left = position.floor();
+            let fraction = ((position - left) * 2048.0).round_ties_even() as i64;
+            (
+                left.max(0.0).min(f64::from(source - 1)) as u32,
+                (left + 1.0).max(0.0).min(f64::from(source - 1)) as u32,
+                fraction,
+            )
+        }
+        fn ref_resize(image: &RgbImage, width: u32, height: u32) -> RgbImage {
+            RgbImage::from_fn(width, height, |x, y| {
+                let (x0, x1, fx) = ref_coord(x, image.width(), width);
+                let (y0, y1, fy) = ref_coord(y, image.height(), height);
+                Rgb(std::array::from_fn(|c| {
+                    let top = i64::from(image[(x0, y0)][c]) * (2048 - fx)
+                        + i64::from(image[(x1, y0)][c]) * fx;
+                    let bottom = i64::from(image[(x0, y1)][c]) * (2048 - fx)
+                        + i64::from(image[(x1, y1)][c]) * fx;
+                    ((top * (2048 - fy) + bottom * fy + (1 << 21)) >> 22) as u8
+                }))
+            })
+        }
+
+        for (sw, sh, dw, dh) in [(17, 11, 13, 7), (5, 3, 12, 8), (73, 29, 119, 48)] {
+            let src = RgbImage::from_fn(sw, sh, |x, y| {
+                Rgb([
+                    ((x * 37 + y * 13) % 256) as u8,
+                    ((x * 19 + y * 53 + 7) % 256) as u8,
+                    ((x * 11 + y * 29 + 91) % 256) as u8,
+                ])
+            });
+            assert_eq!(
+                resize_linear(&src, dw, dh).as_raw(),
+                ref_resize(&src, dw, dh).as_raw(),
+                "mismatch for {sw}x{sh} -> {dw}x{dh}"
+            );
+        }
+    }
+
+    #[test]
+    fn enhance_lut_matches_reference_formula() {
+        fn ref_enhance(image: &RgbImage, filter: Filter) -> RgbImage {
+            if matches!(filter, Filter::Color) {
+                return image.clone();
+            }
+            let mut pixels = Vec::with_capacity((image.width() * image.height()) as usize);
+            let (mut low, mut high) = (255, 0);
+            for &Rgb([r, g, b]) in image.pixels() {
+                let value = match filter {
+                    Filter::Color => unreachable!(),
+                    Filter::Gray => {
+                        ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 + 500)
+                            / 1000) as u8
+                    }
+                    Filter::Neutral => r.min(g).min(b),
+                };
+                low = low.min(value);
+                high = high.max(value);
+                pixels.push(value);
+            }
+            RgbImage::from_fn(image.width(), image.height(), |x, y| {
+                let value = pixels[(y * image.width() + x) as usize];
+                let mapped = if high == low {
+                    value
+                } else {
+                    (u16::from(value - low) * 255 / u16::from(high - low)) as u8
+                };
+                Rgb([mapped; 3])
+            })
+        }
+
+        let varied = RgbImage::from_fn(29, 13, |x, y| {
+            Rgb([
+                ((x * 41 + y * 17 + 20) % 230) as u8,
+                ((x * 23 + y * 31 + 10) % 220) as u8,
+                ((x * 13 + y * 47 + 15) % 240) as u8,
+            ])
+        });
+        let flat = RgbImage::from_fn(8, 5, |_, _| Rgb([77, 77, 77]));
+        for img in [&varied, &flat] {
+            for filter in [Filter::Color, Filter::Gray, Filter::Neutral] {
+                assert_eq!(
+                    enhance(img, filter).as_raw(),
+                    ref_enhance(img, filter).as_raw()
+                );
+            }
+        }
     }
 }

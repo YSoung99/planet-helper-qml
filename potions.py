@@ -376,7 +376,9 @@ def locate_grid(frame):
         x1, y1 = min(fw, ox + lx * step + tw + margin), min(fh, oy + ly * step + th + margin)
         if x1 - x0 < tw or y1 - y0 < th:
             continue
-        response = cv2.matchTemplate(_dark_mask(frame, (x0, y0, x1, y1)), template, cv2.TM_CCORR)
+        response = cv2.matchTemplate(
+            dark[y0 - oy:y1 - oy, x0 - ox:x1 - ox] if x0 >= ox and y0 >= oy else _dark_mask(frame, (x0, y0, x1, y1)),
+            template, cv2.TM_CCORR)
         _, value, _, loc = cv2.minMaxLoc(response)
         if best is None or value > best[0]:
             best = (value, pitch, x0 + loc[0] + off, y0 + loc[1] + off, cw, ch)
@@ -634,6 +636,19 @@ class SlotConfirmation:
         return None
 
 
+def _quickslot_region_digest(frame):
+    """Downscaled digest of the bottom-right quickslot search zone to skip unchanged empty retries."""
+    import cv2
+    import numpy as np
+
+    fw, fh = frame.size
+    ox, oy = int(fw * 0.5), int(fh * 0.68)
+    gray = np.asarray(frame.crop((ox, oy, fw, fh)).convert('L'))
+    small = cv2.resize(gray, (max(8, gray.shape[1] // 2), max(8, gray.shape[0] // 2)),
+                       interpolation=cv2.INTER_AREA)
+    return hashlib.blake2b(small.tobytes(), digest_size=16).digest()
+
+
 class Reader:
     """Quickslot reader: auto-discovers counted cells (``scan``); legacy manual slots via ``read_slots``.
 
@@ -652,7 +667,7 @@ class Reader:
         # auto discovery state
         self._lock = threading.Lock()
         self._grid = None          # (frame_size, grid, score)
-        self._grid_failed = None   # (frame_size, monotonic time of the last failed search)
+        self._grid_failed = None   # (frame_size, monotonic time of last failed search, region digest)
         self._cell_cache = {}      # cell index -> (size, digest, value)
         self._cell_values = {}     # cell index -> last valid int reading
         self._identities = []      # discovery order: {'sig', 'number', 'value', 'cell'}
@@ -728,11 +743,18 @@ class Reader:
             self._grid = None
         failed = self._grid_failed
         now = time.monotonic()
-        if failed is not None and failed[0] == frame.size and now - failed[1] < GRID_RETRY_SECONDS:
-            return None
+        if failed is not None and failed[0] == frame.size:
+            if now - failed[1] < GRID_RETRY_SECONDS:
+                return None
+            digest = _quickslot_region_digest(frame)
+            if len(failed) >= 3 and digest == failed[2]:
+                self._grid_failed = (frame.size, now, digest)
+                return None
+        else:
+            digest = None
         grid = locate_grid(frame)
         if grid is None:
-            self._grid_failed = (frame.size, now)
+            self._grid_failed = (frame.size, now, digest if digest is not None else _quickslot_region_digest(frame))
             return None
         self._grid_failed = None
         self._grid = (frame.size, grid, grid[5])

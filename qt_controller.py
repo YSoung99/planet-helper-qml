@@ -1178,9 +1178,16 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         include_full = starting or probe or meso_probe
         if self.auto_hud:
             from auto_hud import AutomaticCapture, HudLocator, HudNotFound
+            ensure_engine = getattr(self, '_ensure_ocr_engine', None)
             if not hasattr(self.capture_clients,'automatic'):
-                self.capture_clients.automatic = AutomaticCapture(self.capture_clients.client, HudLocator(self.engine))
+                locator = HudLocator(self.engine)
+                locator._engine_factory = ensure_engine
+                self.capture_clients.automatic = AutomaticCapture(self.capture_clients.client, locator)
             automatic = self.capture_clients.automatic
+            if self.engine is not None and automatic.locator.engine is None:
+                automatic.locator.engine = self.engine
+            if ensure_engine is not None and getattr(automatic.locator, '_engine_factory', None) is None:
+                automatic.locator._engine_factory = ensure_engine
             if self.auto_rescan.is_set():
                 self.auto_rescan.clear()
                 automatic.reset()

@@ -126,7 +126,7 @@ app = BUNDLE(
         'CFBundleDisplayName': display_name,
         'CFBundleName': display_name,
         'CFBundleShortVersionString': version,
-        'CFBundleVersion': '6',
+        'CFBundleVersion': '7',
         'NSHighResolutionCapable': True,
         'LSMinimumSystemVersion': '14.0',
         'NSScreenCaptureUsageDescription': '메이플스토리 월드의 경험치 숫자를 읽어 사냥 기록을 계산합니다.',

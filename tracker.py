@@ -27,7 +27,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.60'
+APP_VERSION = '1.4.61'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 HUNT_WINDOW_KEEP = 420.0  # hunting seconds of gain points kept for the 1·6 minute windows
@@ -596,13 +596,14 @@ class LineReader:
                 if owner is not None:
                     owner.last_scored_readings = None if scored is None else list(scored)
             else:
+                rgb_image = image if image.mode == 'RGB' else image.convert('RGB')
                 try:
                     value, score, raw, self.last_readings = self.native(
-                        image.convert('RGB'), EXP_TABLE.get(level), allow_fast=use_fast)
+                        rgb_image, EXP_TABLE.get(level), allow_fast=use_fast)
                 except TypeError:
                     if use_fast:
                         value, score, raw, self.last_readings = self.native(
-                            image.convert('RGB'), EXP_TABLE.get(level))
+                            rgb_image, EXP_TABLE.get(level))
                     else:
                         native_unsupported = True
                 if self.native_memo_seconds and not native_unsupported:
@@ -1468,29 +1469,50 @@ class MeasurementCore:
             reader = None
             previous_capture = None
             recent_previous = None
+            recent_failures = 0
             collect_recent = getattr(self, 'collect_recent', lambda: False)
             psutil.cpu_percent()  # Prime sampling; the first result is not meaningful.
             capture = None
             from PIL import Image, ImageOps
+
+            def wait_recent(wait_until):
+                while not self.stop.is_set() and not self.running and collect_recent():
+                    remaining = wait_until - time.monotonic()
+                    if remaining <= 0:
+                        self.stop.wait(0)
+                        break
+                    if self.stop.wait(min(0.5, remaining)):
+                        break
+
+            def ensure_engine():
+                nonlocal reader
+                if self.engine is None:
+                    self.engine = create_ocr_engine()
+                register_shared_engine(self.engine)
+                if reader is None:
+                    reader = LineReader(self.engine)
+                    reader.arbiter = getattr(self, 'jev_arbiter', None)
+                    reader.native_memo_seconds = 2.0
+                return self.engine
+
+            self._ensure_ocr_engine = ensure_engine
+
             try:
                 self.worker_ready = True
                 while not self.stop.is_set():
                     recent = not self.running
                     if recent and not collect_recent():
                         self.stop.wait(.5); continue
+                    if not recent:
+                        recent_failures = 0
                     generation, region = self.generation, dict(self.region or {})
                     session = self.session
                     cycle_started = time.monotonic()
                     try:
                         cpu_started = sum(process.cpu_times()[:2])
                         system_load = psutil.cpu_percent()
-                        if self.engine is None:
-                            self.engine = create_ocr_engine()
-                        register_shared_engine(self.engine)
-                        if reader is None:
-                            reader = LineReader(self.engine)
-                            reader.arbiter = getattr(self, 'jev_arbiter', None)
-                            reader.native_memo_seconds = 2.0
+                        if self.engine is not None:
+                            ensure_engine()
                         from temporal_ocr import verify, save_rejected, save_conflict, usable_image
                         verification_wait = 0.0
 
@@ -1545,6 +1567,7 @@ class MeasurementCore:
                                 variants=[]
                                 medium_checked = False
                             else:
+                                ensure_engine()
                                 level = image.info.get('detected_level', session.level)
                                 allow_fast = recent or (session.first is not None
                                                         and session.decrease_count == 0
@@ -1604,8 +1627,10 @@ class MeasurementCore:
                             lambda: generation != self.generation or recent == self.running or self.stop.is_set()
                             or (recent and not collect_recent()), wait_for_confirmation,
                             level=observed_level)
-                        has_fast_tier = (getattr(reader, 'native', None) is not None
-                                         or getattr(reader, 'fast', None) is not None)
+                        has_fast_tier = reader is not None and (
+                            getattr(reader, 'native', None) is not None
+                            or getattr(reader, 'fast', None) is not None
+                        )
 
                         def _recheck_with_medium(src_frames, prechecked=None):
                             from temporal_ocr import decide, pixel_hash
@@ -1676,10 +1701,11 @@ class MeasurementCore:
                             self.events.put((generation, value, '', frame['score'], None, stamp,
                                              {'recent': True, 'source': source,
                                               'source_changed': evidence['reason'] == 'source_changed'}))
+                            recent_failures = 0
                             work = max(0, time.monotonic()-cycle_started-verification_wait)
                             cpu = max(0, sum(process.cpu_times()[:2])-cpu_started)
                             period = max(2.0, load_control.period(system_load, work, cpu))
-                            self.stop.wait(max(0, period-(time.monotonic()-cycle_started)))
+                            wait_recent(cycle_started + period)
                             continue
                         frame=selected or frames[-1]
                         image=frame['image'];observed_at=frame['observed_at']
@@ -1690,7 +1716,7 @@ class MeasurementCore:
                             self.scan_seconds = 0
                         previous_capture = (generation, observed_at)
                         details=dict(cached=frame['reused'],covered=frame['covered'],image=image.copy(),
-                            ocr_engine='rust' if reader.native is not None else 'python',
+                            ocr_engine='rust' if (reader is not None and reader.native is not None) else 'python',
                             full_game_image=image.info.get('full_game_image'),
                             capture_started_wall=frame['capture_wall'],
                             capture_finished_wall=frame['capture_wall']+frame['capture_finished']-frame['capture_started'],
@@ -1730,10 +1756,12 @@ class MeasurementCore:
                         self.events.put((generation,frame['value'] if selected else None,frame['raw'],frame['score'],None,observed_at,details))
                     except Exception as exc:
                         if recent:
+                            recent_failures += 1
                             recent_previous = None
                             self.events.put((generation, None, '', 0, str(exc), time.monotonic(),
                                              {'recent': True, 'source_changed': True}))
-                            self.stop.wait(max(0, 2.0-(time.monotonic()-cycle_started)))
+                            backoff = min(6.0, 2.0 + max(0, recent_failures - 1) * 1.0)
+                            wait_recent(cycle_started + backoff)
                             continue
                         if isinstance(exc, subprocess.TimeoutExpired):
                             reason = '화면 캡처 시간 초과'

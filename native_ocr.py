@@ -141,15 +141,20 @@ def open_recognizer(resources):
     library = _find_onnxruntime_library(resources)
     medium = _find_model(resources, 'PP-OCRv6_rec_medium.onnx')
     fast = _find_model(resources, 'en_PP-OCRv4_rec_mobile.onnx')
+    has_fast = fast.is_file()
     return NativeOcr(Recognizer(str(library), str(medium),
-                                str(fast) if fast.is_file() else None))
+                                str(fast) if has_fast else None),
+                     has_fast=has_fast)
 
 
 class NativeOcr:
-    def __init__(self, recognizer):
+    def __init__(self, recognizer, *, has_fast=False):
         self.recognizer = recognizer
         self.lock = threading.RLock()
         self._local = threading.local()
+        if has_fast and hasattr(recognizer, 'text_fast'):
+            self.fast_lock = self.lock
+            self.fast = self._run_fast
 
     @property
     def last_scored_readings(self):
@@ -163,6 +168,15 @@ class NativeOcr:
         height, width, _ = rgb.shape
         with self.lock:
             text, score = self.recognizer.text(rgb.tobytes(), width, height)
+        return SimpleNamespace(txts=(text,), scores=(score,))
+
+    def _run_fast(self, rgb, **_kwargs):
+        height, width, _ = rgb.shape
+        with self.lock:
+            result = self.recognizer.text_fast(rgb.tobytes(), width, height)
+        if result is None:
+            return SimpleNamespace(txts=(), scores=())
+        text, score = result
         return SimpleNamespace(txts=(text,), scores=(score,))
 
     def read_exp(self, rgb, total, *, allow_fast=True):
