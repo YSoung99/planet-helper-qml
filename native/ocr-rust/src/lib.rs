@@ -39,7 +39,7 @@ impl Model {
         let session = Session::builder(environment)?
             .with_auto_device(AutoDevicePolicy::PreferCPU)
             .map_err(|error| error.to_string())?
-            .with_execution_providers([ep::CPU::default().with_arena_allocator(true).build()])
+            .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])
             .map_err(|error| error.to_string())?
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(|error| error.to_string())?

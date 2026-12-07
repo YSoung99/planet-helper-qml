@@ -27,7 +27,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 BASE = Path(os.environ.get('PLANET_EXP_DATA_DIR') or (
     Path.home()/'Library'/'Application Support'/'Maple Planet Helper Auto Trial'
     if sys.platform == 'darwin' else Path(__file__).resolve().parent))
-APP_VERSION = '1.4.62'
+APP_VERSION = '1.4.63'
 MAX_BOUNDARY_GAP = 10.0
 BURNING_MAX_LEVEL = 120  # Planet Up & Up grants one bonus level, capped at 120.
 HUNT_WINDOW_KEEP = 420.0  # hunting seconds of gain points kept for the 1·6 minute windows
@@ -420,6 +420,93 @@ class TwoTierOcr:
             return self.medium(rgb)
 
 
+_RAPIDOCR_SESS_PATCHED = False
+_MEMORY_RELIEF_LOCK = threading.Lock()
+_MEMORY_RELIEF_FN = None
+_MEMORY_RELIEF_CHECKED = False
+
+
+def configure_rapidocr_sessions():
+    """Ensure RapidOCR disables ORT mem_pattern whenever CPU mem arena is disabled."""
+    global _RAPIDOCR_SESS_PATCHED
+    if _RAPIDOCR_SESS_PATCHED:
+        return True
+    try:
+        from rapidocr.inference_engine.onnxruntime import OrtInferSession
+    except Exception:
+        return False
+    orig = getattr(OrtInferSession, '_init_sess_opts', None)
+    if orig is None:
+        return False
+    if getattr(orig, '_planet_mem_pattern_patched', False):
+        _RAPIDOCR_SESS_PATCHED = True
+        return True
+
+    @staticmethod
+    def _init_sess_opts(cfg):
+        sess_opt = orig(cfg)
+        if not getattr(sess_opt, 'enable_cpu_mem_arena', True):
+            sess_opt.enable_mem_pattern = False
+        return sess_opt
+
+    _init_sess_opts.__func__._planet_mem_pattern_patched = True
+    OrtInferSession._init_sess_opts = _init_sess_opts
+    _RAPIDOCR_SESS_PATCHED = True
+    return True
+
+
+def _resolve_memory_relief():
+    global _MEMORY_RELIEF_FN, _MEMORY_RELIEF_CHECKED
+    if _MEMORY_RELIEF_CHECKED:
+        return _MEMORY_RELIEF_FN
+    with _MEMORY_RELIEF_LOCK:
+        if _MEMORY_RELIEF_CHECKED:
+            return _MEMORY_RELIEF_FN
+        try:
+            import ctypes
+            if sys.platform == 'darwin':
+                libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+                libc.malloc_default_zone.restype = ctypes.c_void_p
+                libc.malloc_zone_pressure_relief.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+                libc.malloc_zone_pressure_relief.restype = ctypes.c_size_t
+
+                def _darwin_relief():
+                    zone = libc.malloc_default_zone()
+                    if zone:
+                        libc.malloc_zone_pressure_relief(zone, 0)
+                        return True
+                    return False
+
+                _MEMORY_RELIEF_FN = _darwin_relief
+            elif sys.platform.startswith('linux'):
+                libc = ctypes.CDLL('libc.so.6')
+                libc.malloc_trim.argtypes = [ctypes.c_size_t]
+                libc.malloc_trim.restype = ctypes.c_int
+
+                def _linux_relief():
+                    return bool(libc.malloc_trim(0))
+
+                _MEMORY_RELIEF_FN = _linux_relief
+        except Exception:
+            _MEMORY_RELIEF_FN = None
+        _MEMORY_RELIEF_CHECKED = True
+        return _MEMORY_RELIEF_FN
+
+
+def release_process_memory(*, collect=True):
+    """Return aged freed malloc blocks (e.g. macOS Malloc Large empty cache) back to the OS."""
+    if collect:
+        import gc
+        gc.collect()
+    fn = _resolve_memory_relief()
+    if fn is None:
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
 def create_ocr_engine(*, prefer_native=True):
     if prefer_native and (sys.platform.startswith('linux') or sys.platform == 'darwin'):
         try:
@@ -433,7 +520,9 @@ def create_ocr_engine(*, prefer_native=True):
 
     import logging
     from rapidocr import RapidOCR, LangRec, ModelType, OCRVersion
+    configure_rapidocr_sessions()
     params = {'Rec.model_type': ModelType.MEDIUM,
+              'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
               'EngineConfig.onnxruntime.intra_op_num_threads': 2,
               'EngineConfig.onnxruntime.inter_op_num_threads': 1,
               'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error'}
@@ -448,6 +537,7 @@ def create_ocr_engine(*, prefer_native=True):
             fast = RapidOCR(params={
                 'Rec.lang_type': LangRec.EN, 'Rec.ocr_version': OCRVersion.PPOCRV4,
                 'Rec.model_type': ModelType.MOBILE, 'Rec.model_path': str(fast_model),
+                'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                 'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                 'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                 'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error'})

@@ -467,5 +467,60 @@ class ProbeLightweightingTests(unittest.TestCase):
             self.assertEqual(spy.call_count, 2)
 
 
+class MemoryFootprintTests(unittest.TestCase):
+    def test_rust_ocr_disables_cpu_arena_allocator(self):
+        rust_src = (Path(__file__).resolve().parent.parent / 'native' / 'ocr-rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
+        self.assertIn('ep::CPU::default().with_arena_allocator(false)', rust_src)
+
+    def test_configure_rapidocr_sessions_disables_mem_pattern_when_arena_disabled(self):
+        self.assertTrue(tracker.configure_rapidocr_sessions())
+        self.assertTrue(tracker.configure_rapidocr_sessions())  # idempotent
+        from rapidocr.inference_engine.onnxruntime import OrtInferSession
+
+        class DummyCfg(dict):
+            def __getattr__(self, name):
+                return self[name]
+
+        off = OrtInferSession._init_sess_opts(DummyCfg(enable_cpu_mem_arena=False, intra_op_num_threads=1, inter_op_num_threads=1))
+        self.assertFalse(off.enable_cpu_mem_arena)
+        self.assertFalse(off.enable_mem_pattern)
+
+        on = OrtInferSession._init_sess_opts(DummyCfg(enable_cpu_mem_arena=True, intra_op_num_threads=1, inter_op_num_threads=1))
+        self.assertTrue(on.enable_cpu_mem_arena)
+        self.assertTrue(on.enable_mem_pattern)
+
+    def test_release_process_memory_succeeds_safely(self):
+        res = tracker.release_process_memory(collect=False)
+        if sys.platform == 'darwin':
+            self.assertTrue(res)
+
+    def test_shared_controller_poll_triggers_periodic_memory_relief(self):
+        from PySide6.QtWidgets import QApplication
+        import qt_controller
+
+        app = QApplication.instance() or QApplication(['test'])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(tracker, 'BASE', Path(tmp)), \
+                patch.object(tracker, 'release_process_memory', return_value=True) as relief:
+            ctrl = qt_controller.SharedController(app, start_worker=False, restore=False, start_repeat=False)
+            try:
+                ctrl.timer.stop()
+                ctrl._last_memory_relief = time.monotonic()
+                ctrl.poll()
+                self.assertEqual(relief.call_count, 0)
+
+                ctrl._last_memory_relief = time.monotonic() - ctrl.MEMORY_RELIEF_INTERVAL - 1.0
+                ctrl.poll()
+                self.assertEqual(relief.call_count, 1)
+
+                ctrl.poll()
+                self.assertEqual(relief.call_count, 1)
+            finally:
+                ctrl.key_repeat.shutdown()
+                ctrl.start_captures.close()
+                ctrl.window.hide()
+                ctrl.window.deleteLater()
+
+
 if __name__ == '__main__':
     unittest.main()

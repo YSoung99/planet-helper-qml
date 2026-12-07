@@ -265,6 +265,7 @@ class HudLocator:
             import logging
             from rapidocr import RapidOCR, ModelType
             import tracker
+            tracker.configure_rapidocr_sessions()
             model = tracker.RESOURCES/'models'/'PP-OCRv6_det_tiny.onnx'
             if not model.is_file():
                 raise HudNotFound('자동 탐색 모델을 찾을 수 없어요')

@@ -76,9 +76,11 @@ def _get_rec_engine():
             try:
                 import logging
                 from rapidocr import RapidOCR, ModelType
+                tracker.configure_rapidocr_sessions()
                 engine = RapidOCR(params={
                     'Global.use_det': False, 'Global.use_cls': False, 'Global.log_level': 'error',
                     'Rec.model_type': ModelType.MEDIUM, 'Rec.model_path': str(model),
+                    'EngineConfig.onnxruntime.enable_cpu_mem_arena': False,
                     'EngineConfig.onnxruntime.intra_op_num_threads': 1,
                     'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                 })

@@ -418,6 +418,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.events = queue.Queue()
         self.engine = None
         self.last_update = None
+        self._last_memory_relief = time.monotonic()
         self.scan_seconds = 0
         self.target_seconds = 1.0
         self.preview_frame = self.preview_stamp = None
@@ -1033,6 +1034,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
     AUTO_START_WINDOW = 60.0
     AUTO_END_SECONDS = 300.0
     AUTO_RESTART_QUIET = 60.0  # EXP quiet this long after an auto end re-arms auto start
+    MEMORY_RELIEF_INTERVAL = 60.0
     auto_measure = False
     auto_start_hold = None
 
@@ -1510,6 +1512,9 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             style.polish(self.toggle_button)
         self.update_recent_button(now)
         self.auto_measure_tick(now)
+        if now - self._last_memory_relief >= self.MEMORY_RELIEF_INTERVAL:
+            self._last_memory_relief = now
+            tracker.release_process_memory()
         if self.window.isVisible():
             if self.preview_frame is not None and self.preview_frame[1] != self.preview_stamp:
                 frame, self.preview_stamp = self.preview_frame
