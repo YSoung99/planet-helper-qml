@@ -13,6 +13,7 @@ QML_DIR = ROOT / 'qml_proto'
 if str(QML_DIR) not in sys.path:
     sys.path.insert(0, str(QML_DIR))
 
+from hypothesis import example, given, settings, strategies as st
 from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QUrl, Qt
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtTest import QTest
@@ -155,6 +156,12 @@ class QmlHudStaleTests(unittest.TestCase):
             self.assertTrue(eta_detail.isVisible())
             self.assertEqual(eta_detail.property('text'), model.etaDetail)
 
+            model.set(minuteGainHeld=True, minuteGainTip='사냥 시간 1분~2분 획득량')
+            self.assertEqual(min_gain.property('label'), '직전 1분 획득 · 마지막 값')
+            self.assertEqual(min_gain.property('value'), '6,200,000')
+            self.assertEqual(min_gain.property('detail'), model.minuteGainTip)
+            model.set(minuteGainHeld=False)
+
             model.set(staleAge=9)
             self.assertFalse(eta_detail.isVisible())
             self.assertEqual(avg.property('label'), '분당 평균 · 마지막 값')
@@ -171,6 +178,32 @@ class QmlHudStaleTests(unittest.TestCase):
             self.assertEqual(eta.property('text'), '레벨업 예상 보류')
         finally:
             del win, engine
+
+    def test_partial_window_and_held_timestamps_in_both_views(self):
+        for compact in (True, False):
+            engine, win, model = self._load(compact=compact)
+            try:
+                prefix = 'compact' if compact else 'detailed'
+                minute = _find(win, prefix + 'MinuteGain')
+                rolling = _find(win, prefix + 'ThreeMinuteAverage')
+                caption = 'caption' if compact else 'label'
+                model.set(minuteGainAsOf='2:00', threeMinuteAsOf='2:08', threeMinutePeriod=129)
+                self.assertIn('129초', rolling.property(caption))
+                if not compact:
+                    self.assertEqual(minute.property('stamp'), '2:00 확정')
+                    self.assertEqual(rolling.property('stamp'), '2:08 기준')
+                model.set(staleAge=10)
+                self.assertTrue(minute.property('held'))
+                self.assertTrue(rolling.property('held'))
+                if not compact:
+                    self.assertEqual(minute.property('stamp'), '2:00 마지막')
+                    self.assertEqual(rolling.property('stamp'), '2:08 마지막')
+                model.set(staleAge=0, minuteGainHeld=True, threeMinutePeriod=180)
+                self.assertTrue(minute.property('held'))
+                self.assertFalse(rolling.property('held'))
+                self.assertIn('3분', rolling.property(caption))
+            finally:
+                del win, engine
 
     def test_clock_tick_does_not_recreate_potion_delegates_or_emit_unrelated_signals(self):
         engine, win, model = self._load(compact=False)
@@ -277,6 +310,41 @@ class QmlLiveStatusTests(unittest.TestCase):
         self.c.timer.stop()
         self.addCleanup(self.live.dispose)
         self.addCleanup(setattr, self.c, 'running', False)
+
+    @settings(max_examples=20, deadline=None)
+    @given(st.integers(1, 999_999_999))
+    @example(10_001)
+    def test_goal_editor_keeps_every_exp_on_reopen(self, goal):
+        with patch.object(self.c, 'save_config'):
+            self.assertEqual(self.live.set_goal(str(goal), True), '')
+            displayed = self.model.preferences['goal']
+            self.assertEqual(self.live.set_goal(displayed, True), '')
+            self.assertEqual(self.c.goal_alerts.default_goal, goal)
+
+    def test_delayed_reading_preserves_rate_and_its_exact_window_until_recovery(self):
+        self.c.running = True
+        s = self.c.session
+        s.accept((0, 0.), 0, baseline_verified=True)
+        for t in range(1, 124):
+            s.accept((100*t, round(100*t*100/s.total, 2)), t)
+
+        def refresh(now):
+            self.c.update_rate_display(now)
+            self.c.update_completed_minute(now - s.started)
+            with patch.object(self.c, '_monotonic', return_value=now):
+                self.live.sync()
+            return (self.model.threeMinuteAverage, self.model.threeMinutePeriod,
+                    self.model.threeMinuteAsOf, self.model.threeMinuteTip)
+
+        initial = refresh(123)
+        self.assertEqual(initial[:3], ('6,000', 123, '2:02'))
+        self.assertIn('2:02.000', initial[3])
+        self.assertEqual((self.model.minuteGain, self.model.minuteGainAsOf), ('6,000', '2:00'))
+        self.assertEqual(refresh(137), initial)
+        self.assertEqual(self.model.staleAge, 14)
+        s.accept(s.last, 138)
+        self.assertEqual(refresh(138)[:3], ('관측 공백', 0, ''))
+        self.assertEqual(self.model.staleAge, 0)
 
     def test_idle_meso_and_potion_are_independent_of_exp(self):
         self.assertIsNone(self.c.session.last)
@@ -430,6 +498,52 @@ class QmlLinuxSupportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(['test'])
+
+    def test_production_upgrade_uses_visible_window_for_quit_and_rollback(self):
+        import json
+        import tracker
+        from live_hud import LiveHud
+        from run_compact import HudModel
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(tracker, 'BASE', root))
+        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch('live_hud.production_channel', return_value=True))
+        settings = root / 'settings.json'
+        settings.write_text('{"position":[45,75],"compact":true,"theme":"light"}')
+        trial = root / 'qml-window.json'
+        trial.write_text('{"position":[1,2],"compact":false}')
+        model = HudModel()
+        live = LiveHud(self.app, model, root)
+        model.backend = live
+        live.controller.timer.stop()
+        engine = QQmlApplicationEngine()
+        try:
+            self.assertEqual(live.window_state(), {'position': [45, 75], 'compact': True})
+            engine.rootContext().setContextProperty('hud', model)
+            engine.rootContext().setContextProperty('variant', 'rail')
+            engine.setInitialProperties({'compact': True})
+            engine.load(QUrl.fromLocalFile(str(QML_DIR / 'CompactHud.qml')))
+            window = engine.rootObjects()[0]
+            live.attach_window(window)
+            window.setPosition(55, 88)
+            window.setProperty('compact', False)
+            live.controller.window.move(1, 2)  # native dialog anchor
+            live.controller.save_config()
+            config, warning = tracker.load_settings(settings)
+            self.assertIsNone(warning)
+            self.assertEqual(config['position'], [55, 88])
+            self.assertFalse(config['compact'])
+            self.assertEqual(config['theme'], 'light')
+            with patch.object(live.controller, 'shutdown', return_value=False) as shutdown:
+                live.controller.close()
+                shutdown.assert_called_once_with(quit_application=False)
+                self.assertTrue(window.isVisible())
+            self.assertEqual(json.loads(trial.read_text())['position'], [1, 2])
+        finally:
+            live.dispose()
+            model.backend = None
+            del engine
 
     def test_trial_data_dir_prefers_env_override(self):
         from live_hud import trial_data_dir

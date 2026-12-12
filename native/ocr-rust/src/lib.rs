@@ -1,4 +1,9 @@
 use image::{imageops, RgbImage};
+#[cfg(target_os = "macos")]
+use pyo3::{buffer::PyBuffer, types::PyBytes};
+#[cfg(not(target_os = "macos"))]
+use std::{path::Path, sync::OnceLock};
+#[cfg(not(target_os = "macos"))]
 use ort::{
     environment::Environment,
     ep,
@@ -15,14 +20,16 @@ use pyo3::{
 use regex::Regex;
 use std::{
     borrow::Cow,
-    path::Path,
-    sync::{LazyLock, Mutex, OnceLock},
+    sync::{LazyLock, Mutex},
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Value = (u64, u16);
 type LineResult = (Option<(u64, f64)>, f64, String, Vec<String>);
 const MODEL_HEIGHT: usize = 48;
+#[cfg(target_os = "macos")]
+type Session = Py<PyAny>;
+#[cfg(not(target_os = "macos"))]
 static ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
 
 struct Model {
@@ -34,8 +41,8 @@ static NORM_LUT: LazyLock<[f32; 256]> =
     LazyLock::new(|| std::array::from_fn(|v| (f32::from(v as u8) / 255.0 - 0.5) / 0.5));
 
 impl Model {
+    #[cfg(not(target_os = "macos"))]
     fn load(environment: &Environment, path: &Path) -> Result<Self, Failure> {
-        let intra_threads = if cfg!(target_os = "macos") { 1 } else { 2 };
         let session = Session::builder(environment)?
             .with_auto_device(AutoDevicePolicy::PreferCPU)
             .map_err(|error| error.to_string())?
@@ -45,7 +52,7 @@ impl Model {
             .map_err(|error| error.to_string())?
             .with_memory_pattern(false)
             .map_err(|error| error.to_string())?
-            .with_intra_threads(intra_threads)
+            .with_intra_threads(2)
             .map_err(|error| error.to_string())?
             .with_inter_threads(1)
             .map_err(|error| error.to_string())?
@@ -56,11 +63,15 @@ impl Model {
             .metadata()?
             .custom("character")
             .ok_or("missing model alphabet")?;
+        Ok(Self::from_dictionary((session, dictionary)))
+    }
+
+    fn from_dictionary((session, dictionary): (Session, String)) -> Self {
         let alphabet = std::iter::once(String::new())
             .chain(dictionary.lines().map(str::to_owned))
             .chain(std::iter::once(" ".into()))
             .collect();
-        Ok(Self { session, alphabet })
+        Self { session, alphabet }
     }
 
     fn read(&mut self, image: &RgbImage, minimum_width: usize) -> Result<(String, f64), Failure> {
@@ -93,13 +104,35 @@ impl Model {
                 b_plane[offset] = norm[usize::from(rgb[2])];
             }
         }
+        self.infer(input, width)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn infer(&self, input: Vec<f32>, width: usize) -> Result<(String, f64), Failure> {
+        // Python and Rust share Python's ORT runtime on macOS. Copy only the small
+        // normalized input. Decode the large output in place under its buffer lease.
+        Python::attach(|py| -> Result<_, Failure> {
+            let data = PyBytes::new(py, bytemuck::cast_slice(&input));
+            let output = self.session.bind(py).call1((data, MODEL_HEIGHT, width))?;
+            let buffer = PyBuffer::<f32>::get(&output)?;
+            let shape = buffer.shape();
+            if shape.len() != 3 || shape[0] != 1 || shape[2] != self.alphabet.len() {
+                return Err("unexpected OCR output dimensions".into());
+            }
+            let view = buffer.as_slice(py).ok_or("non-contiguous OCR output")?;
+            Ok(decode(view, &self.alphabet, |v| v.get()))
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn infer(&mut self, input: Vec<f32>, width: usize) -> Result<(String, f64), Failure> {
         let tensor = Tensor::from_array(([1, 3, MODEL_HEIGHT, width], input.into_boxed_slice()))?;
         let output = self.session.run(ort::inputs![tensor])?;
         let (shape, probabilities) = output[0].try_extract_tensor::<f32>()?;
         if shape.len() != 3 || shape[0] != 1 || shape[2] != self.alphabet.len() as i64 {
             return Err("unexpected OCR output dimensions".into());
         }
-        Ok(decode(probabilities, &self.alphabet))
+        Ok(decode(probabilities, &self.alphabet, |v| *v))
     }
 }
 
@@ -148,21 +181,21 @@ fn resize_linear(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     RgbImage::from_raw(width, height, out).unwrap()
 }
 
-fn decode(probabilities: &[f32], alphabet: &[String]) -> (String, f64) {
+fn decode<T>(probabilities: &[T], alphabet: &[String], value: impl Fn(&T) -> f32) -> (String, f64) {
     let mut previous = 0;
     let mut sum = 0.0;
     let mut count = 0;
     let mut text = String::new();
     for step in probabilities.chunks_exact(alphabet.len()) {
         let mut best = 0;
-        for (index, &score) in step.iter().enumerate().skip(1) {
-            if score > step[best] {
+        for (index, score) in step.iter().enumerate().skip(1) {
+            if value(score) > value(&step[best]) {
                 best = index;
             }
         }
         if best != previous && best != 0 {
             text.push_str(&alphabet[best]);
-            sum += (f64::from(step[best]) * 100_000.0).round() / 100_000.0;
+            sum += (f64::from(value(&step[best])) * 100_000.0).round() / 100_000.0;
             count += 1;
         }
         previous = best;
@@ -598,6 +631,19 @@ struct Recognizer {
 
 #[pymethods]
 impl Recognizer {
+    #[cfg(target_os = "macos")]
+    #[staticmethod]
+    fn shared(medium: (Session, String), fast: Option<(Session, String)>) -> Self {
+        Self {
+            models: Mutex::new(Models {
+                medium: Model::from_dictionary(medium),
+                fast: fast.map(Model::from_dictionary),
+                last_scored: Vec::new(),
+            }),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[new]
     fn new(runtime: &str, medium: &str, fast: Option<&str>) -> PyResult<Self> {
         let environment = ENVIRONMENT
@@ -624,11 +670,14 @@ impl Recognizer {
         })
     }
 
-    fn last_scored_readings(&self) -> PyResult<Vec<(String, f64)>> {
-        self.models
-            .lock()
-            .map(|models| models.last_scored.clone())
-            .map_err(|_| PyRuntimeError::new_err("OCR session poisoned"))
+    fn last_scored_readings(&self, py: Python<'_>) -> PyResult<Vec<(String, f64)>> {
+        // A reader holding this mutex may need to reattach for inference.
+        py.detach(|| {
+            self.models
+                .lock()
+                .map(|models| models.last_scored.clone())
+                .map_err(|_| PyRuntimeError::new_err("OCR session poisoned"))
+        })
     }
 
     fn text(&self, py: Python<'_>, rgb: &[u8], width: u32, height: u32) -> PyResult<(String, f64)> {
@@ -939,7 +988,7 @@ mod tests {
         let steps = [
             0.0, 0.9, 0.1, 0.0, 0.8, 0.2, 0.9, 0.1, 0.0, 0.0, 0.9, 0.1, 0.0, 0.1, 0.9,
         ];
-        assert_eq!(decode(&steps, &chars), ("112".to_owned(), 0.9));
+        assert_eq!(decode(&steps, &chars, |v| *v), ("112".to_owned(), 0.9));
     }
 
     #[test]

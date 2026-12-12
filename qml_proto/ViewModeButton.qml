@@ -13,8 +13,10 @@ Button {
     Accessible.name: compact ? "큰 화면으로 펼치기" : "작은 화면으로 접기"
     background: Rectangle {
         radius: height / 2
-        color: control.down ? "#303a24" : control.hovered ? "#27321e" : "#151c14"
-        border.color: control.activeFocus ? hud.skin.accent : "#485a37"
+        readonly property bool light: hud.preferences.resolvedTheme === "light"
+        color: light ? (control.down || control.hovered ? hud.skin.softAccent : hud.skin.surface)
+                     : control.down ? "#303a24" : control.hovered ? "#27321e" : "#151c14"
+        border.color: control.activeFocus ? hud.skin.accent : light ? hud.skin.line : "#485a37"
     }
     contentItem: Row {
         spacing: 6
@@ -29,7 +31,7 @@ Button {
             anchors.verticalCenter: parent.verticalCenter
             text: control.text
             font.pixelSize: 12; font.weight: Font.DemiBold
-            color: "#e4eddb"
+            color: hud.skin.text
         }
     }
 }

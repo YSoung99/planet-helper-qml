@@ -67,39 +67,45 @@ def run_offline_diagnostics(application, report_path):
         assert controller.toggle_button.text() == '측정 시작', report
         assert controller.repeat_button.text() == '연타 켜기', report
         report['ui']['control_bounds_valid'] = True
-        from mac_app import native_overlay
         import ctypes
         import objc
-        def native_level():
+        def check_level(label, expected):
+            # On the offscreen plugin winId() is a small integer, not an NSView.
+            if application.platformName() != 'cocoa':
+                report['display'][label] = None
+                return
             view=objc.objc_object(c_void_p=ctypes.c_void_p(int(window.winId())))
-            return int(view.window().level())
+            report['display'][label] = int(view.window().level())
+            assert report['display'][label] == expected, report
         original_session=controller.session
         original_helper=bridge.process.processId()
         report['display']={'compact_size':[window.width(),window.height()],
                            'background_alpha':window.grab().toImage().pixelColor(5,45).alpha(),
                            'text_opacity':window.windowOpacity()}
         assert window.width()==320 and window.height()<210, report
-        compact_stats = (controller.compact_time, controller.compact_recent_minute,
-                         controller.compact_average, controller.compact_recent_six)
-        assert all(widget.isVisibleTo(window) for widget in compact_stats), report
-        assert 220 <= report['display']['background_alpha'] <= 235, report
+        compact_stats = (controller.compact_time, controller.compact_average, controller.compact_recent_six)
+        assert all(widget.isVisibleTo(window) for widget in (*compact_stats, controller.compact_ruler)), report
+        assert not controller.compact_recent_minute.isVisibleTo(window), report
+        import liquid_glass
+        glass = liquid_glass.is_glass_frame(controller.resolved_theme, controller.glass_backend)
+        report['display']['backend'] = controller.glass_backend
+        expected = round(255 * controller.window_opacity * (liquid_glass.GLASS_FRAME_ALPHA if glass else 1))
+        assert expected-2 <= report['display']['background_alpha'] <= expected+7, report
         assert window.windowOpacity()==1.0, report
         controller.toggle_pin(False);application.processEvents()
-        report['display']['unpinned_native_level']=native_level()
-        assert native_level()==0, report
+        check_level('unpinned_native_level', 0)
         controller.toggle_display();application.processEvents()
         report['display']['full_size']=[window.width(),window.height()]
         window.grab().save(str(report_path.with_name(report_path.stem+'-full.png')))
         assert window.width()==640 and window.height()<480, report
-        full_stats = (controller.timer_label, controller.recent_minute,
-                      controller.minute_label, controller.recent_six)
-        assert all(widget.isVisibleTo(window) for widget in (*full_stats, controller.repeat_settings_button)), report
+        full_stats = (controller.timer_label, controller.minute_label, controller.recent_six)
+        assert all(widget.isVisibleTo(window) for widget in
+                   (*full_stats, controller.recent_minute, controller.level_ruler, controller.repeat_settings_button)), report
         assert controller.session is original_session and bridge.process.processId()==original_helper, report
         clean,_=tracker.load_settings(tracker.BASE/'settings.json')
         assert clean['compact'] is False and clean['always_on_top'] is False, report
         controller.toggle_display();controller.toggle_pin(True);application.processEvents()
-        report['display']['pinned_native_level']=native_level()
-        assert native_level()==3, report
+        check_level('pinned_native_level', 3)
         window.grab().save(str(report_path.with_suffix('.png')))
 
         with patch('requests.sessions.Session.request', side_effect=RuntimeError('Offline verification')):
@@ -130,6 +136,7 @@ def run_offline_diagnostics(application, report_path):
                                 label=controller.total_label.text(),
                                 csv_exists=(tracker.BASE/'records'/(controller.session.session_id+'.csv')).is_file())
         assert report['ledger'] == dict(gained=3100,label='3,100',csv_exists=True), report
+        assert controller.compact_recent_minute.text() == controller.recent_minute.text(), report
         assert [widget.text() for widget in compact_stats] == [widget.text() for widget in full_stats], report
         assert bridge.state['enabled'] is False and bridge.state['active'] is False, report
         report['measurement_does_not_enable_repeat'] = True

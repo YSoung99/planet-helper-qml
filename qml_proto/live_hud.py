@@ -1,4 +1,4 @@
-"""Adapt the existing capture controller to the QML trial HUD."""
+"""Adapt the existing capture controller to the QML HUD."""
 import json
 import os
 import sys
@@ -10,12 +10,19 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, Qt
 
 
+def production_channel():
+    if sys.platform == 'darwin':
+        return bool(getattr(sys, 'frozen', False) and Path(sys.executable).name == 'PlanetHelper')
+    return bool(os.environ.get('PLANET_HELPER_INSTALL_ROOT') and not os.environ.get('PLANET_HELPER_QML_INSTALL_ROOT'))
+
+
 def trial_data_dir():
     env_dir = os.environ.get('PLANET_EXP_DATA_DIR')
     if env_dir:
         return Path(env_dir)
     if sys.platform == 'darwin':
-        return Path.home() / 'Library' / 'Application Support' / 'Maple Planet Helper QML Trial'
+        folder = 'Maple Planet Helper Auto Trial' if production_channel() else 'Maple Planet Helper QML Trial'
+        return Path.home() / 'Library' / 'Application Support' / folder
     local_data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
     return local_data / 'maple-planet-helper-qml'
 
@@ -45,7 +52,20 @@ class LiveHud:
             from linux_app import Controller
 
         class TrialController(Controller):
-            APP_TITLE = '플래닛 도우미 QML 시험판'
+            APP_TITLE = '플래닛 도우미' if production_channel() else '플래닛 도우미 QML'
+
+            # The QWidget is an invisible owner for native dialogs. Keep its
+            # coordinates out of settings and route the native Quit action to QML.
+            hud_window = None
+            hud_state = None
+
+            def window_settings(self):
+                return self.hud_state or super().window_settings()
+
+            def close(self):
+                if self.hud_window is None:
+                    return super().close()
+                return self.hud_window.close()
 
         tracker.BASE = data_dir
         self.hud = hud
@@ -66,12 +86,15 @@ class LiveHud:
         self._icon_uri_cache = {}
         self._potion_cards_key = None
         self._potion_cards_value = []
-        self._saved_window = self.load_window(data_dir)
+        self._production = production_channel()
         self.lock = DataLock(data_dir)
         if not self.lock.acquire():
-            raise RuntimeError('QML 시험판이 이미 실행 중이에요.')
+            raise RuntimeError('QML이 이미 실행 중이에요.')
         try:
             self.controller = TrialController(application, start_worker=False, restore=True, start_repeat=False)
+            # Production and its Widgets rollback share one authoritative settings file.
+            self._saved_window = (self.controller.window_settings() if self._production
+                                  else self.load_window(data_dir))
             self.controller.timer.setTimerType(Qt.TimerType.CoarseTimer)
             self.controller.potion_reader.capture_previews = True
             self.controller.recent_permission = self.controller.has_background_capture_permission()
@@ -97,7 +120,7 @@ class LiveHud:
     def update_supported():
         return (
             (sys.platform == 'darwin' and getattr(sys, 'frozen', False))
-            or (sys.platform.startswith('linux') and bool(os.environ.get('PLANET_HELPER_QML_INSTALL_ROOT')))
+            or (sys.platform.startswith('linux') and (production_channel() or bool(os.environ.get('PLANET_HELPER_QML_INSTALL_ROOT'))))
         )
 
     def update_panel(self):
@@ -105,7 +128,14 @@ class LiveHud:
             from qml_update import UpdateController
             from update_panel import UpdatePanel
 
-            if sys.platform == 'darwin':
+            if production_channel():
+                if sys.platform == 'darwin':
+                    from update_panel import MacUpdateBackend
+                    backend = MacUpdateBackend()
+                else:
+                    from linux_updates import LinuxUpdateBackend
+                    backend = LinuxUpdateBackend(os.environ['PLANET_HELPER_INSTALL_ROOT'])
+            elif sys.platform == 'darwin':
                 from qml_update import QmlUpdateBackend
                 backend = QmlUpdateBackend()
             else:
@@ -134,13 +164,14 @@ class LiveHud:
         return self._saved_window
 
     def attach_window(self, window):
-        self.window = window
+        self.window = self.controller.hud_window = window
         self.position_timer = QTimer(self.controller.window)
         self.position_timer.setSingleShot(True)
         self.position_timer.setInterval(350)
         self.position_timer.timeout.connect(self.save_window)
         for signal in (window.xChanged, window.yChanged, window.compactChanged):
             signal.connect(self.schedule_window_save)
+        self.schedule_window_save()
         self.hud.preferencesChanged.connect(self.schedule_native_window)
         window.flagsChanged.connect(self.schedule_native_window)
         if self.application.platformName() == 'xcb':
@@ -150,16 +181,22 @@ class LiveHud:
 
     def schedule_window_save(self, *_):
         if not self.closed:
+            self.controller.hud_state = {
+                'position': [self.window.x(), self.window.y()], 'compact': self.window.property('compact'),
+            }
             self.position_timer.start()
 
     def save_window(self):
         if self.window is None:
             return
-        state = {'position': [self.window.x(), self.window.y()], 'compact': self.window.property('compact')}
+        state = self.controller.window_settings()
         if state == self._saved_window:
             return
         try:
-            self._atomic_write_json(self.lock.base / 'qml-window.json', state)
+            if self._production:
+                self.controller.save_config()
+            else:
+                self._atomic_write_json(self.lock.base / 'qml-window.json', state)
             self._saved_window = state
         except OSError as exc:
             self._tracker.log_error('QML 창 위치 저장', exc)
@@ -387,8 +424,8 @@ class LiveHud:
         if any(not row['character_name'] for row in rows):
             character_options.append({'name': '캐릭터 미확인', 'key': ''})
         selection = None if character == '*' else character
-        filtered = records.filter_rows(rows, character=selection, period=period, query=query)
         matching = records.filter_rows(rows, character=selection, query=query)
+        filtered = records.filter_rows(matching, period=period) if period else matching
         today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         week = today - timedelta(days=today.weekday())
         return {
@@ -441,6 +478,7 @@ class LiveHud:
         controller = getattr(self, 'controller', None)
         try:
             if controller is not None:
+                controller.hud_window = None
                 try:
                     controller.timer.timeout.disconnect(self.sync)
                 except (RuntimeError, TypeError):
@@ -560,7 +598,7 @@ class LiveHud:
                 autoMeasure=c.auto_measure, recent=c.recent_recording,
                 burning=c.burning, buffWarning=c.buff_warn,
                 breakMinutes=c.goal_alerts.break_minutes, breakChoices=list(goals.BREAK_CHOICES),
-                goal=goals.format_goal(goal_val) if goal_val else '',
+                goal=f'{goal_val:,}' if goal_val else '',
                 goalReusable=bool(c.goal_alerts.default_goal), character=c.current_character or '',
                 autoHud=c.auto_hud, manualLevel=c.session.level,
                 theme=c.theme, resolvedTheme=c.resolved_theme,
@@ -606,8 +644,10 @@ class LiveHud:
             'recentProjected': has_reading and c._six_projected,
             'deltaText': c.six_badge.text() if has_reading and not six_contains_gap else '',
             'deltaDown': c.six_badge.property('tone') == 'down',
-            'minuteGain': (c.recent_minute.text() or '—') if has_reading else '—',
             'threeMinuteAverage': (c.six_label.text() or '—') if has_reading else '—',
+            'threeMinuteTip': c.six_label.toolTip() if has_reading else '',
+            'threeMinutePeriod': int(c.recent_rate_period) if has_reading else 0,
+            'threeMinuteAsOf': c.recent_rate_asof if has_reading else '',
         }
         if stale_age and self._exp_session == session.session_id:
             exp_fields = {field: getattr(self.hud, field) for field in exp_fields}
@@ -649,7 +689,8 @@ class LiveHud:
                 tallest = max(1, max(bars))
                 n_bars = len(bars)
                 self._exp_bars_value = [
-                    {'height': max(3, 22 * value / tallest), 'low': low, 'recent': i >= n_bars - 6}
+                    {'height': max(3, 22 * value / tallest), 'low': low, 'recent': i >= n_bars - 6,
+                     'value': f'{value:,.0f} EXP'}
                     for i, (value, low) in enumerate(zip(bars, c.exp_bars.low_flags()))
                 ]
             else:
@@ -674,6 +715,10 @@ class LiveHud:
             huntTime=c.timer_label.text() if session.started is not None else '00:00:00',
             huntTimeDetail=c.time_info.text(),
             totalExp=c.total_label.text() if has_reading else '—',
+            minuteGain=(c.recent_minute.text() or '—') if has_reading else '—',
+            minuteGainHeld=has_reading and c.minute_gain_held,
+            minuteGainTip=c.recent_minute.toolTip() if has_reading else '',
+            minuteGainAsOf=c.minute_gain_asof if has_reading else '',
             expBars=self._exp_bars_value,
             mesoChip=c.compact_meso_chip.text().strip() or '메소 대기',
             mesoTone=c.compact_meso_chip.property('tone') or '',

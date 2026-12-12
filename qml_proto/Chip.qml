@@ -11,17 +11,20 @@ Rectangle {
     property real maximumWidth: Infinity
     property bool interactive: true
 
-    readonly property color toneColor: tone === "warn" ? "#ffb066"
-        : tone === "meso" ? "#ffd36a" : tone === "ok" ? hud.skin.accent
+    readonly property bool light: hud.preferences.resolvedTheme === "light"
+    readonly property color toneColor: tone === "warn" ? hud.skin.warning
+        : tone === "meso" ? hud.skin.meso : tone === "ok" ? hud.skin.accent
         : tone === "mute" ? hud.skin.sub : hud.skin.text
 
     implicitWidth: Math.min(maximumWidth, key !== "" ? keyText.implicitWidth + 6 + valueText.implicitWidth + 20
                                                        : valueText.implicitWidth + 20)
     implicitHeight: 26
     radius: height / 2
-    color: tone === "warn" ? Qt.rgba(60/255, 34/255, 14/255, 0.85) : Qt.rgba(20/255, 22/255, 25/255, 0.82)
+    color: light ? (tone === "warn" ? "#fff1d9" : hud.skin.surface)
+                 : tone === "warn" ? Qt.rgba(60/255, 34/255, 14/255, 0.85) : Qt.rgba(20/255, 22/255, 25/255, 0.82)
     border.width: 1
-    border.color: tone === "warn" ? Qt.rgba(1, 176/255, 102/255, 0.45) : Qt.rgba(1, 1, 1, 0.14)
+    border.color: light ? (tone === "warn" ? "#d19a56" : hud.skin.line)
+                        : tone === "warn" ? Qt.rgba(1, 176/255, 102/255, 0.45) : Qt.rgba(1, 1, 1, 0.14)
     Accessible.name: [key, text].filter(Boolean).join(" ")
     Accessible.description: detail
     HoverHandler { id: hover; enabled: chip.interactive }

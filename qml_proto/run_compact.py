@@ -1,4 +1,4 @@
-"""Native Qt Quick (QML) HUD trial.
+"""Native Qt Quick (QML) HUD.
 
   python qml_proto/run_compact.py                  # live capture, detailed B layout
   python qml_proto/run_compact.py --compact        # live capture, compact B layout
@@ -20,6 +20,8 @@ HERE = Path(__file__).resolve().parent
 
 def parse():
     p = argparse.ArgumentParser()
+    p.add_argument('--check-ocr', action='store_true', help='verify both OCR paths with a bundled EXP sample')
+    p.add_argument('--start-measurement', action='store_true')
     p.add_argument('--demo', action='store_true')
     p.add_argument('--shot')
     p.add_argument('--seconds', type=float, default=0)
@@ -78,6 +80,12 @@ class HudModel(QObject):
         'recentHasUnit': 'expRatesChanged',
         'recentProjected': 'expRatesChanged',
         'minuteGain': 'expRatesChanged',
+        'minuteGainHeld': 'expRatesChanged',
+        'minuteGainTip': 'expRatesChanged',
+        'minuteGainAsOf': 'expRatesChanged',
+        'threeMinuteTip': 'expRatesChanged',
+        'threeMinuteAsOf': 'expRatesChanged',
+        'threeMinutePeriod': 'expRatesChanged',
         'threeMinuteAverage': 'expRatesChanged',
         'totalExp': 'expRatesChanged',
         'level': 'levelChanged',
@@ -130,7 +138,12 @@ class HudModel(QObject):
         'huntTime': '00:00', 'huntTimeDetail': '', 'mesoChip': '메소 대기', 'mesoTone': '',
         'mesoRate': '', 'mesoTip': '', 'potionTip': '',
         'potionChip': '⚠ 엘릭서 8분', 'goalChip': '', 'buffChip': '', 'mapChip': '',
-        'minuteGain': '—', 'threeMinuteAverage': '—', 'totalExp': '—',
+        'minuteGain': '—', 'minuteGainHeld': False, 'minuteGainTip': '',
+        'minuteGainAsOf': '',
+        'threeMinuteTip': '',
+        'threeMinuteAsOf': '',
+        'threeMinutePeriod': 0,
+        'threeMinuteAverage': '—', 'totalExp': '—',
         'mesoNet': '—', 'mesoStatus': '', 'mesoPrompt': '', 'potionSummary': '',
         'potionCost': '—', 'potionCards': [], 'expBars': [],
     }
@@ -297,6 +310,12 @@ class HudModel(QObject):
     buffChip = Property(str, lambda s: s._get('buffChip'), notify=extraChipsChanged)
     mapChip = Property(str, lambda s: s._get('mapChip'), notify=extraChipsChanged)
     minuteGain = Property(str, lambda s: s._get('minuteGain'), notify=expRatesChanged)
+    minuteGainHeld = Property(bool, lambda s: s._get('minuteGainHeld'), notify=expRatesChanged)
+    minuteGainTip = Property(str, lambda s: s._get('minuteGainTip'), notify=expRatesChanged)
+    minuteGainAsOf = Property(str, lambda s: s._get('minuteGainAsOf'), notify=expRatesChanged)
+    threeMinuteTip = Property(str, lambda s: s._get('threeMinuteTip'), notify=expRatesChanged)
+    threeMinuteAsOf = Property(str, lambda s: s._get('threeMinuteAsOf'), notify=expRatesChanged)
+    threeMinutePeriod = Property(int, lambda s: s._get('threeMinutePeriod'), notify=expRatesChanged)
     threeMinuteAverage = Property(str, lambda s: s._get('threeMinuteAverage'), notify=expRatesChanged)
     totalExp = Property(str, lambda s: s._get('totalExp'), notify=expRatesChanged)
     mesoNet = Property(str, lambda s: s._get('mesoNet'), notify=mesoChanged)
@@ -326,7 +345,9 @@ def demo_tick(model, t):
         mesoChip=f'+{629 + int(t) % 7}만/시', mesoTone='meso',
         mesoRate=f'시간당 +{629 + int(t) % 7}만',
         potionChip='⚠ 엘릭서 9분',
-        minuteGain=f'{9_702_510 + int(180_000 * math.sin(t / 6)):,}',
+        minuteGain=f'{9_702_510 + int(180_000 * math.sin((hunt // 60 - 37) / 6)):,}',
+        minuteGainAsOf=f'{hunt // 60}:00', threeMinutePeriod=180,
+        threeMinuteAsOf=f'{hunt // 60}:{hunt % 60:02d}',
         threeMinuteAverage=f'{9_124_330 + int(100_000 * math.sin(t / 8)):,}',
         totalExp=f'{319_315_897 + int(avg * t / 60):,}',
         mesoNet=f'+{4_163_738 + int(6_290_000 * t / 3600):,}',
@@ -358,7 +379,27 @@ def keep_window_on_screen(app, window):
 
 
 def main():
+    if sys.platform == 'darwin' and Path(sys.executable).name == 'PlanetHelper' and '--widgets' in sys.argv:
+        sys.argv.remove('--widgets')
+        from mac_app import main as widgets
+        return widgets()
+    if sys.platform == 'darwin' and any(arg.partition('=')[0] in (
+            '--offline-test-report', '--self-test-report', '--auto-test-report') for arg in sys.argv[1:]):
+        sys.path.insert(0, str(HERE.parent))
+        from mac_app import main as diagnostics
+        return diagnostics()
     args = parse()
+    if args.check_ocr:
+        # No screen access, input hooks, settings or record writes during package QA.
+        from PIL import Image
+        sys.path.insert(0, str(HERE.parent))
+        import map_name, native_ocr, tracker
+        engine = native_ocr.open_recognizer(tracker.RESOURCES)
+        map_name._get_engine()
+        with Image.open(tracker.RESOURCES / 'tests/fixtures/exp-bar-edge-8vs3.png') as image:
+            value = engine.read_exp(image.convert('RGB'), tracker.EXP_TABLE[162], allow_fast=False)[0]
+        print('Native EXP + RapidOCR', value)
+        return 0 if value == (226519981, 81.09) else 1
     if args.shot:
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         os.environ.setdefault('QT_SCALE_FACTOR', '2')
@@ -375,12 +416,13 @@ def main():
         print('실시간 QML 측정은 macOS와 Linux에서 실행할 수 있어요.', file=sys.stderr)
         return 1
     from PySide6.QtWidgets import QApplication
-    from live_hud import LiveHud, trial_data_dir
+    from live_hud import LiveHud, trial_data_dir, production_channel
 
     app = QApplication(sys.argv[:1])
-    app.setApplicationName('플래닛 도우미 QML 시험판')
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName('플래닛 도우미' if production_channel() else '플래닛 도우미 QML')
     if sys.platform.startswith('linux'):
-        app.setDesktopFileName('planet-helper-qml')
+        app.setDesktopFileName('planet-helper' if production_channel() else 'planet-helper-qml')
         icon = HERE.parent / 'planet-helper-icon.png'
         if icon.is_file():
             app.setWindowIcon(QIcon(str(icon)))
@@ -389,10 +431,20 @@ def main():
         model.backend = LiveHud(app, model, trial_data_dir())
     except (OSError, RuntimeError) as exc:
         print(exc, file=sys.stderr)
+        if app.platformName() not in ('offscreen', 'minimal'):
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(None, app.applicationName(), str(exc))
         return 1
+    old_hook = sys.excepthook
+    def report_error(kind, exc, tb):
+        import tracker
+        tracker.log_error('QML 화면 동작', exc)
+        old_hook(kind, exc, tb)
+    sys.excepthook = report_error
     try:
         return show_hud(app, model, args)
     finally:
+        sys.excepthook = old_hook
         model.backend.dispose()
         model.backend = None
 
@@ -422,6 +474,8 @@ def show_hud(app, model, args):
     if model.backend is not None:
         model.backend.attach_window(win)
         model.backend.start()
+        if args.start_measurement and not model.backend.controller.running:
+            model.backend.toggle()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal_handlers[sig] = signal.signal(sig, lambda *_: win.close())
     if args.running or args.maxwidth:

@@ -198,7 +198,7 @@ ToolWindow {
                     Text {
                         anchors.centerIn: parent
                         visible: entries.count === 0
-                        text: hud.live ? "조건에 맞는 사냥 기록이 없어요." : "시험판을 실행하면 저장된 사냥 기록이 표시돼요."
+                        text: hud.live ? "조건에 맞는 사냥 기록이 없어요." : "앱을 실행하면 저장된 사냥 기록이 표시돼요."
                         color: hud.skin.sub
                         font.pixelSize: 13
                     }

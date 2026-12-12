@@ -58,17 +58,37 @@ Column {
     }
 
     component DetailRow: RowLayout {
+        id: row
+        property string stamp: ""
+        property bool held: false
         required property string label
         required property string value
+        property string detail: ""
         property color ink: view.fg
         width: parent.width
-        spacing: 8
+        spacing: 6
+        HoverHandler { id: rowHover }
+        ToolTip.visible: rowHover.hovered && (description.truncated || detail !== "")
+        ToolTip.text: detail || label
 
-        Text { text: parent.label; color: view.sub; font.pixelSize: 12; Layout.fillWidth: true }
+        Text {
+            id: description
+            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
+            text: row.label; color: view.sub; font.pixelSize: 12
+            Layout.fillWidth: true; elide: Text.ElideRight
+        }
+        Text {
+            visible: row.stamp !== ""
+            text: row.stamp
+            color: row.held ? view.eta : view.sub
+            font.pixelSize: 11
+            font.features: ({ "tnum": 1 })
+        }
         Text {
             text: parent.value; color: parent.ink
             font.pixelSize: 14; font.weight: Font.DemiBold
             font.features: ({ "tnum": 1 })
+            Accessible.description: parent.detail
         }
     }
 
@@ -191,22 +211,34 @@ Column {
                             Rectangle {
                                 anchors.bottom: parent.bottom
                                 width: 5; height: modelData.height; radius: 2
-                                color: modelData.low ? "#ff8a6a" : modelData.recent ? view.acc : "#535857"
+                                color: view.stale || hud.minuteGainHeld ? view.sub
+                                     : modelData.low ? hud.skin.negative : modelData.recent ? view.acc : hud.skin.muted
+                                HoverHandler { id: barHover }
+                                ToolTip.visible: barHover.hovered && !!modelData.value
+                                ToolTip.text: modelData.value || ""
                             }
                         }
                     }
                 }
                 DetailRow {
                     objectName: "detailedMinuteGain"
-                    label: view.stale ? "직전 1분 획득 · 마지막 값" : "직전 1분 획득"
+                    held: view.stale || hud.minuteGainHeld
+                    label: held && !stamp ? "직전 1분 획득 · 마지막 값" : "직전 1분 획득"
+                    stamp: hud.minuteGainAsOf ? hud.minuteGainAsOf + (held ? " 마지막" : " 확정") : ""
                     value: hud.minuteGain
-                    ink: view.stale ? view.sub : view.fg
+                    detail: hud.minuteGainTip
+                    ink: held ? view.sub : view.fg
                 }
                 DetailRow {
                     objectName: "detailedThreeMinuteAverage"
-                    label: view.stale ? "최근 3분 분당 평균 · 마지막 값" : "최근 3분 분당 평균"
+                    held: view.stale
+                    readonly property bool partial: hud.threeMinutePeriod > 0 && hud.threeMinutePeriod < 180
+                    label: (partial ? "최근 " + hud.threeMinutePeriod + "초" : "최근 3분")
+                           + " 분당 평균" + (held && !stamp ? " · 마지막 값" : "")
+                    stamp: hud.threeMinuteAsOf ? hud.threeMinuteAsOf + (held ? " 마지막" : " 기준") : ""
                     value: hud.threeMinuteAverage
-                    ink: view.stale ? view.sub : view.fg
+                    detail: hud.threeMinuteTip
+                    ink: held ? view.sub : view.fg
                 }
                 DetailRow { label: "총 획득 EXP"; value: hud.totalExp }
             }

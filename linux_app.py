@@ -3,6 +3,7 @@
 Shared behaviour is in qt_controller.py so the macOS app gets the same changes.
 """
 import os
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -161,7 +162,21 @@ def main():
             refresh_desktop_icon(Path.home(), tracker.RESOURCES / 'planet-helper-icon.png')
         except OSError as exc:
             tracker.log_error('앱 메뉴 아이콘 변경', exc)
-    run_app(Controller)
+    # Existing launchers and staged releases both enter here. Preserve the
+    # widget-based diagnostic harness and an explicit recovery UI.
+    reports = {'--self-test-report', '--offline-test-report', '--auto-test-report'}
+    if '--widgets' in sys.argv[1:]:
+        sys.argv.remove('--widgets')
+        return run_app(Controller)
+    if any(arg.partition('=')[0] in reports for arg in sys.argv[1:]):
+        return run_app(Controller)
+
+    os.environ['PLANET_EXP_DATA_DIR'] = str(tracker.BASE)
+    os.environ.pop('PLANET_HELPER_QML_INSTALL_ROOT', None)
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'qml_proto'))
+    import run_compact
+    return run_compact.main()
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -18,11 +18,11 @@ ROLLBACK_NAME = '.플래닛 도우미 QML 시험판.previous.app'
 
 def verify(app, expected_version=None):
     if app.is_symlink() or not app.is_dir():
-        raise ValueError('QML 시험판 앱을 찾을 수 없습니다.')
+        raise ValueError('QML 앱을 찾을 수 없습니다.')
     with (app / 'Contents' / 'Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     if info.get('CFBundleIdentifier') != BUNDLE_ID or info.get('CFBundleExecutable') != EXECUTABLE:
-        raise ValueError('플래닛 도우미 QML 시험판만 업데이트할 수 있어요.')
+        raise ValueError('플래닛 도우미 QML만 업데이트할 수 있어요.')
     if expected_version and mac_updates.version(info.get('CFBundleShortVersionString', '')) != mac_updates.version(expected_version):
         raise ValueError('릴리스와 QML 앱의 버전이 일치하지 않습니다.')
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)],
@@ -66,7 +66,7 @@ class QmlUpdateBackend:
                            check=True, capture_output=True, timeout=180)
             apps = list(root.glob('*.app'))
             if len(apps) != 1:
-                raise ValueError('업데이트 묶음에 QML 시험판 앱이 하나 있어야 합니다.')
+                raise ValueError('업데이트 묶음에 QML 앱이 하나 있어야 합니다.')
             verify(apps[0], release.tag)
             archive.unlink()
             return staging, apps[0]

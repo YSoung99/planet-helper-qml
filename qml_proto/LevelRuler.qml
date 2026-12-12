@@ -35,6 +35,10 @@ Item {
         x: ruler.progress / 100 * ruler.width - 8
         y: -3 - 3
         color: Qt.rgba(198/255, 243/255, 106/255, 0.35)
-        Rectangle { anchors.centerIn: parent; width: 10; height: 10; radius: 5; color: "white" }
+        Rectangle {
+            anchors.centerIn: parent; width: 10; height: 10; radius: 5; color: "white"
+            border.width: ruler.isLight ? 2 : 0
+            border.color: ruler.litColor
+        }
     }
 }

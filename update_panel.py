@@ -127,10 +127,10 @@ class UpdatePanel:
     def choose_local_app(self):
         if self.busy:
             return
-        path, _ = QFileDialog.getOpenFileName(self.dialog, 'QML 시험판 업데이트', '', 'macOS 앱 (*.app)')
+        path, _ = QFileDialog.getOpenFileName(self.dialog, 'QML 업데이트', '', 'macOS 앱 (*.app)')
         if not path:
             return
-        if QMessageBox.question(self.dialog, 'QML 시험판 업데이트',
+        if QMessageBox.question(self.dialog, 'QML 업데이트',
                                 '현재 측정과 기록을 저장하고 앱을 교체한 뒤 다시 엽니다.') == QMessageBox.StandardButton.Yes:
             self.status.setText('업데이트 앱 검증 중…')
             self.start('stage', lambda: self.backend.stage_local(Path(path)))

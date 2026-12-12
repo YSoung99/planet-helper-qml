@@ -1,11 +1,11 @@
-# 플래닛 도우미 QML (Planet Helper QML)
+# 플래닛 도우미 (Planet Helper)
 
-[![tests](https://github.com/YSoung99/planet-helper-qml/actions/workflows/tests.yml/badge.svg)](https://github.com/YSoung99/planet-helper-qml/actions/workflows/tests.yml)
+[![tests](https://github.com/YSoung99/planet-helper/actions/workflows/tests.yml/badge.svg)](https://github.com/YSoung99/planet-helper/actions/workflows/tests.yml)
 
 MapleStory Worlds의 메이플 플래닛에서 **경험치 획득량을 화면 판독(OCR)으로 측정**하는 데스크톱 도우미예요.
 게임 메모리를 읽거나 게임 파일을 건드리지 않고, 화면 하단의 `EXP 숫자 [퍼센트]`만 읽어요.
 
-- 총 획득 경험치, 누적·최근 3분 분당 평균, 최근 1분 / 최근 6분 획득(사냥 시간 기준 · 10초마다 갱신 · 6분 전에는 예상치 · 누적 평균 대비 ▲▼%)
+- 총 획득 경험치, 누적·최근 3분 분당 평균, 직전 1분 획득(사냥 시간 기준으로 완료된 분마다 확정), 최근 6분 획득(10초마다 갱신 · 6분 전에는 예상치 · 누적 평균 대비 ▲▼%)
 - 시간당 경험치와 레벨업까지 남은 시간
 - 레벨업해도 측정이 끊기지 않고 이어짐
 - 자동 측정(오른쪽 클릭 → **측정·화면 → 경험치 증가 시 자동 측정**, 기본 꺼짐): 대기 중 1분 안에 경험치가 두 번 오르면 알아서 시작하고, 5분 동안 멈추면 알아서 종료·저장. 직접 정지하면 경험치가 1분 멈춘 뒤부터 다시 자동 시작
@@ -39,33 +39,25 @@ MapleStory Worlds의 메이플 플래닛에서 **경험치 획득량을 화면 �
 새 기능은 공통 파일에 넣으면 두 버전에 같이 들어가요. 플랫폼별 차이는 `qt_controller.SharedController`의
 "Platform hook" 메서드만 각 `*_app.py`에서 덮어써요.
 
-## Linux 설치 (QML 버전)
+## 1.4.64부터 정식 화면은 QML입니다
 
-```bash
-git clone https://github.com/YSoung99/planet-helper-qml.git ~/.local/share/planet-helper-qml
-cd ~/.local/share/planet-helper-qml && ./install-linux-qml.sh
-```
+기존 사용자는 **업데이트**에서 그대로 설치하세요. 일반판과 별도 QML판은 같은 화면과 계산식을 사용하며 기록, 설정, 업데이트 및 롤백 경로는 각각 유지합니다. 동시 측정한 두 기록은 합치지 않습니다. [시간 구간 검증](tests/window_verification.md)에서 1분과 3분의 기준을 확인할 수 있습니다.
 
-앱 메뉴에서 **플래닛 도우미 QML**(또는 터미널에서 `~/.local/bin/planet-helper-qml`)을 실행하세요. 기록과 설정은 설치 폴더의 `records/`, `settings.json`에 저장돼요.
+### 정식판
 
-[GitHub 릴리스](https://github.com/YSoung99/planet-helper-qml/releases)에서 `planet-helper-qml-linux.tar.gz`를 내려받아 빈 폴더에 풀고 `./install-linux-qml.sh`를 실행해도 돼요. 가상환경과 고정 의존성을 설치하려면 Python 3.14, venv, 인터넷 연결이 필요해요.
+[정식판 릴리스](https://github.com/YSoung99/planet-helper/releases/latest)에서 운영체제에 맞는 파일을 선택하세요.
 
-선택: `cargo`가 설치되어 있으면 `./install-linux-qml.sh`가 `native/ocr-rust`를 자동으로 빌드해 `_planet_ocr.so`를 적용하며, 없으면 기본 RapidOCR을 써요. (기존 Qt Widgets 버전은 `./install-linux.sh`를 사용할 수 있어요.)
+- macOS 14 이상 Apple Silicon에서는 `planet-helper-macos-arm64.zip`을 풀고 앱을 응용 프로그램 폴더로 옮기세요. 로컬 인증서로 서명한 앱입니다. 화면 기록 권한이 필요하고 연타 기능에는 손쉬운 사용과 입력 모니터링 권한이 추가로 필요합니다.
+- Linux에서는 `planet-helper-linux.tar.gz`를 빈 폴더에 풀고 `./install-linux.sh`를 실행하세요. Python 3.14, venv 및 인터넷 연결이 필요합니다. 실행기는 `~/.local/bin/planet-helper`입니다. Rust 도구가 없으면 Python OCR을 사용합니다.
+- 정식판의 macOS 기록은 `~/Library/Application Support/Maple Planet Helper Auto Trial/`에, Linux 기록은 기존 설치 폴더에 있습니다. 문제가 있으면 업데이트 창에서 이전 설치로 돌아갈 수 있습니다. 정식판 실행 파일에 `--widgets`를 붙이면 이전 화면으로 열립니다.
 
-## macOS 설치 (Apple Silicon, macOS 14 이상)
+### 별도 QML판
 
-[GitHub 릴리스](https://github.com/YSoung99/planet-helper-qml/releases)에서 `planet-helper-qml-macos-arm64.zip`을 내려받아 압축을 풀고 `플래닛 도우미 QML 시험판.app`을 응용 프로그램에 옮겨요. 소스에서 실행하거나 빌드할 수도 있어요.
+[별도 QML 릴리스](https://github.com/YSoung99/planet-helper-qml/releases/latest)는 QML 시험판을 사용하던 분을 위한 경로입니다. macOS는 `planet-helper-qml-macos-arm64.zip`, Linux는 `planet-helper-qml-linux.tar.gz`와 `./install-linux-qml.sh`를 사용하세요. macOS는 `~/Library/Application Support/Maple Planet Helper QML Trial/`을, Linux는 별도 설치 폴더를 계속 사용합니다.
 
-```bash
-git clone https://github.com/YSoung99/planet-helper-qml.git ~/planet-helper-qml
-cd ~/planet-helper-qml
-python3 -m venv .venv && .venv/bin/pip install -r requirements-macos.lock
-.venv/bin/python qml_proto/run_compact.py                        # 바로 실행
-.venv/bin/python -m PyInstaller --noconfirm --clean qml_proto/PlanetHelperQML.spec
-```
+### 소스 빌드
 
-처음 실행하면 **화면 기록** 권한(연타를 쓰면 **손쉬운 사용·입력 모니터링**도)을 허용해야 해요.
-기록은 `~/Library/Application Support/Maple Planet Helper Auto Trial/`에 저장돼요.
+macOS에서 Python 3.14 환경에 `requirements-macos.lock`을 설치하고 `python build_macos.py`로 정식판을 빌드합니다. 별도 QML판의 빌드 정의는 `qml_proto/PlanetHelperQML.spec`입니다. 소스에서 `python qml_proto/run_compact.py`를 직접 실행하면 별도 QML판이 열립니다.
 
 ## 업데이트와 사냥 기록
 
@@ -111,6 +103,7 @@ git add -A && git commit -m "변경 내용" && git push   # 이 컴퓨터에서 
 ## 테스트
 
 ```bash
+.venv/bin/python -m pip install -r requirements-test.txt
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 ```
 

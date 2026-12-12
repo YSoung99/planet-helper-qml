@@ -142,18 +142,17 @@ def level_eta_text(rate, session, *, compact=False, now=None):
             f'({remaining/session.total*100:.1f}% 남음){ups}')
 
 
-def recent_minute_gains(session, now, count=12):
-    """EXP gained in each of the last `count` hunting minutes, oldest first."""
-    hunted = session.elapsed(now)
+def recent_minute_gains(session, count=tracker.CHART_MINUTES):
+    """The latest consecutive confirmed minute totals, oldest first."""
+    latest = session.valid_minute['one']
+    if latest is None:
+        return []
+    end = latest['index']
     gains = []
-    for back in range(count):
-        if 60*(back+1) > hunted:
+    for snapshot in reversed(session.minute_snapshots[max(0, end-count):end]):
+        if snapshot['one'] is None:
             break
-        newer = session.hunt_gain(60*back, now) if back else (0, 0)
-        older = session.hunt_gain(60*(back+1), now)
-        if older is None or newer is None:
-            break
-        gains.append(max(0, older[0]-newer[0]))
+        gains.append(snapshot['one'])
     return gains[::-1]
 
 
@@ -685,6 +684,32 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             if widget is not None and widget.styleSheet() != projected_style:
                 widget.setStyleSheet(projected_style)
 
+    def update_recent_rate(self, rate):
+        """The rolling rate ends at each accepted sample, independently of the 10 s average."""
+        self.recent_rate_asof = ''
+        self.recent_rate_period = 0.0
+        status = rate['recent_status']
+        if rate['recent'] is not None:
+            value = f"{rate['recent']:,.0f}"
+            period = self.recent_rate_period = rate['recent_seconds']
+            end = max(0, round(rate['asof'] - self.session.started, 3))
+            self.recent_rate_asof = f'{int(end)//60}:{int(end)%60:02d}'
+            start = round(end - period, 3)
+            first = f'{int(start)//60}:{start%60:06.3f}' if start >= 0 else f'시작 전 {-start:g}초'
+            last = f'{int(end)//60}:{end%60:06.3f}'
+            tip = (f'사냥 시간 {first} ~ {last} · {period:g}초 동안 획득한 EXP의 분당 평균'
+                   ' · 마지막 관측마다 갱신 · 경계 사이의 값은 선형 보간')
+        elif status == 'gap':
+            value, tip = '관측 공백', '최근 구간에 10초가 넘는 인식 공백이 있어 계산 보류'
+        elif status == 'warming':
+            value = '집계 중' if self.session.ended is None else '관측 부족'
+            tip = '60초 이상 관측하면 최대 180초의 분당 평균 표시'
+        elif status == 'stale':
+            value, tip = '인식 지연', '새 관측 대기 · 최근 평균 계산 보류'
+        else:
+            value, tip = '—', '60초 이상 관측하면 최대 180초의 분당 평균 표시'
+        set_exp_stat(self.six_label, value, tip)
+
     def update_rate_display(self, now):
         session = self.session
         last = session.samples[-1] if session.samples else None
@@ -694,6 +719,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             return
         self.rate_inputs_key = inputs
         rate = session.rate_estimate(now)
+        self.update_recent_rate(rate)
         # A valid reading in the new level can arrive within the same display bucket.
         key = (session.session_id, int(rate['duration']//10), rate['status'], rate['recent_status'],
                session.ended is not None, rate['age'] > 6, session.level, session.blocked,
@@ -703,35 +729,28 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.rate_display_key = key
         if rate['status'] == 'ready':
             average = f"{rate['cumulative']:,.0f}"
-            if rate['recent'] is not None:
-                recent = f"{rate['recent']:,.0f}"
-            else:
-                recent = '관측 공백' if rate['recent_status'] == 'gap' else '관측 부족'
             observed = max(0, int(rate['asof']-self.session.started))
             info = f'평균 {observed//60}:{observed%60:02d} 관측 기준 · 10초마다 갱신'
             if self.session.ended is not None:
                 info = f'마지막 확인 {observed//60}:{observed%60:02d} 기준 · 정지 기록'
                 if rate['age'] > 6:
                     info += f" · 종료 전 {rate['age']:.0f}초 관측 공백"
-            if rate['recent_seconds'] < 180:
-                info += f" · 최근 {rate['recent_seconds']:.0f}초 구간"
         elif rate['status'] == 'warming':
-            average = recent = '집계 중'
+            average = '집계 중'
             info = f"평균 첫 집계까지 {max(0,math.ceil(60-rate['duration']))}초 · 10초마다 갱신"
             if self.session.ended is not None:
-                average = recent = '관측 부족'
+                average = '관측 부족'
                 info = '정지 기록 · 평균 계산에 필요한 60초 관측 미확보'
         elif rate['status'] == 'stale':
-            average = recent = '인식 지연'
+            average = '인식 지연'
             info = '새 관측 대기 · 평균 계산 보류'
         else:
-            average = recent = '—'
+            average = '—'
             info = '평균은 60초 관측 후 표시 · 10초마다 갱신'
         if self.session.blocked:
             info = '감소 충돌로 정지 · 총량/평균 확인 필요 · '+info
         set_exp_stat(self.minute_label, average, info)
         set_exp_stat(self.compact_average, average, info)
-        set_exp_stat(self.six_label, recent, '최근 3분 관측 기준의 분당 평균 경험치')
         self.rate_info.setText(info)
         for unit in (self.minute_unit, self.compact_average_unit):
             unit.setVisible(rate['status'] == 'ready')
@@ -763,21 +782,50 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                        self.level_ruler, self.compact_ruler):
             widget.setToolTip(sentence)
 
+    def update_completed_minute(self, hunted):
+        session = self.session
+        snapshot = session.valid_minute['one']
+        index = snapshot['index'] if snapshot else 0
+        completed = int(hunted//60)
+        held = bool(index and completed > index)
+        key = (session.session_id, session.started is not None, index, held, completed > 0)
+        if key == self.minute_display_key:
+            return
+        self.minute_display_key = key
+        self.minute_gain_held = held
+        self.minute_gain_asof = f'{index}:00' if index else ''
+        tip = '사냥 시간 기준으로 완료된 1분마다 확정'
+        if snapshot is not None:
+            value = f"{snapshot['one']:,.0f}"
+            tip += f' · 사냥 시간 {index-1}분~{index}분 획득량'
+            previous = session.minute_snapshots[index-2] if index > 1 else {}
+            if snapshot.get('gap') or previous.get('gap'):
+                tip += ' · 분 경계 사이의 값은 선형 보간'
+            if index == 1:
+                tip += ' · 첫 획득 포함'
+            if held:
+                tip += ' · 새 구간 확인 대기'
+        elif session.started is None:
+            value = '—'
+        else:
+            value = '확인 대기' if completed else '첫 1분 대기'
+        for widget in (self.recent_minute, self.compact_recent_minute):
+            set_exp_stat(widget, value, tip)
+        self.exp_bars.set_values(recent_minute_gains(session))
+
     def update_window_stats(self, now, hunted):
-        """Last 1 and 6 minutes of hunting time, refreshed every 10 hunting seconds."""
+        """Last 6 minutes of hunting time, refreshed every 10 hunting seconds."""
         session = self.session
         six_heading = '최근 6분 획득'
         six_tip = '사냥 시간 기준 최근 6분 획득량'
         projected = False
         badge_text, badge_tone = '', 'up'
-        one = session.hunt_gain(60, now) if hunted >= 60 else None
         six = session.hunt_gain(360, now) if hunted >= 60 else None
-        if one is None or six is None:
-            one_text = six_text = '첫 1분 대기' if session.started is not None else '—'
+        if six is None:
+            six_text = '첫 1분 대기' if session.started is not None else '—'
             self.minute_info.setText(f'첫 집계까지 {max(0, math.ceil(60-hunted))}초 · 사냥 시간 기준'
                                      if session.started is not None else '첫 증가 후 사냥 시간 기준으로 집계')
         else:
-            one_text = f'{one[0]:,.0f}'
             six_value = six[0]
             # Before 6 hunting minutes exist, project the partial total to 6 minutes.
             if six[1] < 360:
@@ -793,14 +841,11 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                     badge_tone = 'up' if change > 0 else 'down'
                     badge_text = f"{'▲' if change > 0 else '▼'} {abs(change)*100:.0f}%"
                     six_tip +=f' · 누적 평균보다 {abs(change)*100:.0f}% {"높음" if change > 0 else "낮음"}'
-            info = '사냥 시간 기준 · 10초마다 갱신'
+            info = '사냥 시간 기준 · 1분 값은 완료 시 확정 · 6분 값은 10초마다 갱신'
             if projected:
                 info += f' · 6분은 {int(six[1]//60)}분 기준 예상'
             self.minute_info.setText(info)
-        for widget in (self.recent_minute, self.compact_recent_minute):
-            set_exp_stat(widget, one_text, '사냥 시간 기준 최근 1분 획득량')
         self._six_projected = projected
-        self.exp_bars.set_values(recent_minute_gains(session, now) if one is not None else [])
         projected_color = liquid_glass.get_tokens(getattr(self, 'resolved_theme', 'dark'))['projected']
         for heading, widget in ((self.six_heading, self.recent_six),
                                 (self.compact_six_heading, self.compact_recent_six)):
@@ -1262,7 +1307,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
                         capture_finished_monotonic=details.get('capture_finished_monotonic'),
                         hunt_started_monotonic=session.started,
                         baseline=session.first, current=session.last, ocr_value=value,
-                        gained=session.stats(observed_at)[0], raw=raw, confidence=float(score),
+                        gained=session.gained, raw=raw, confidence=float(score),
                         variants=details.get('variants', []), status=self.status.get(),
                         backend=details.get('backend'), window_id=details.get('window_id'),
                         window_title=details.get('window_title'), window_bounds=details.get('window_bounds'),
@@ -1412,7 +1457,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             else:
                 self.capture_failures.pop(key, None)
         now = time.monotonic()
-        gained = self.session.last[0]-self.session.first[0] if self.session.first is not None else 0
+        gained = self.session.gained
         total_tip = ('확인 필요 · '+self.session.stop_reason if self.session.blocked
                      else '현재 확정 경험치 − 시작 기준 경험치')
         set_exp_stat(self.total_label, f'{gained:,.0f}', total_tip)
@@ -1451,6 +1496,7 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
         self.apply_map_checks()
         self.update_map_compare(now)
         hunted = self.session.elapsed(now)
+        self.update_completed_minute(hunted)
         window_key = (self.session.session_id, self.session.started is not None, int(hunted//10),
                       self.session.ended is not None, self.session.blocked)
         if window_key != self.window_display_key:
@@ -1579,13 +1625,16 @@ class SharedController(MenuAndSettingsMixin, MesoAndProbesMixin, JevMixin, MapSe
             tip = '같은 창과 레벨에서 경험치 증가를 확인하면 포함할 수 있어요'
         _set_tooltip(self.recent_button, tip)
 
+    def window_settings(self):
+        return {'position': [self.window.x(), self.window.y()], 'compact': self.compact}
+
     def save_config(self):
         try:
             temporary = tracker.BASE/'settings.json.tmp'
             temporary.write_text(json.dumps({
                 'region': self.region, 'window_region': self.window_region,
-                'position': [self.window.x(), self.window.y()], 'level': self.session.level,
-                'compact': self.compact, 'always_on_top': self.always_on_top,
+                **self.window_settings(), 'level': self.session.level,
+                'always_on_top': self.always_on_top,
                 'window_opacity': self.window_opacity, 'theme': getattr(self, 'theme', 'dark'), 'auto_hud': self.auto_hud,
                 'recent_recording': self.recent_recording, 'burning': self.burning,
                 'jev_enabled': self.jev_enabled, 'jev_full_screen': getattr(self, 'jev_full_screen', True),

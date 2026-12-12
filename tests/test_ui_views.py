@@ -1,23 +1,11 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-from pathlib import Path
-import tempfile
-import unittest
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication
 import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 
 
-class ViewTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.base=patch.object(tracker,'BASE',Path(self.temp.name));self.base.start()
-        self.c=Controller(self.app,start_worker=False,restore=False);self.c.timer.stop()
-    def tearDown(self):
-        self.c.key_repeat.shutdown();self.c.start_captures.close();self.c.window.hide();self.c.window.deleteLater()
-        self.app.processEvents();self.base.stop();self.temp.cleanup()
+class ViewTests(ControllerCase):
     def test_compact_full_transition_preserves_current_measurement_and_settings(self):
         session=self.c.session;helper=self.c.key_repeat
         self.assertTrue(self.c.compact);self.assertEqual(self.c.window.width(),320)
@@ -582,6 +570,48 @@ class ViewTests(unittest.TestCase):
             c.poll()
         self.assertEqual(c.six_badge.property('tone'), 'down')
         self.assertTrue(c.six_badge.text().startswith('▼ '))
+
+    def test_previous_minute_waits_for_a_confirmed_boundary_and_holds_during_gaps(self):
+        c = self.c
+        session = c.session
+        baseline = 172_680_132
+
+        def accept(stamp, gain):
+            exp = baseline + gain
+            session.accept((exp, exp / session.total * 100), stamp)
+
+        def check(stamp, value, *, held=False):
+            with patch('time.monotonic', return_value=stamp):
+                c.poll()
+            self.assertEqual(c.recent_minute.text(), value)
+            self.assertEqual(c.compact_recent_minute.text(), value)
+            self.assertEqual(c.minute_gain_held, held)
+
+        accept(0, 0)
+        accept(1, 0)
+        for stamp in range(2, 62):
+            accept(stamp, min(10_000_000, 1_000_000 + (stamp-2)*200_000))
+        check(61, '첫 1분 대기')
+        check(62, '확인 대기')
+        accept(64, 10_000_000)
+        check(64, '10,000,000')
+
+        for stamp in range(65, 126):
+            gain = 10_000_000 + min(8_000_000, max(0, stamp-74)*200_000)
+            accept(stamp, gain)
+            if stamp in (72, 102, 121):
+                self.assertNotEqual(session.hunt_gain(60, stamp)[0], 10_000_000)
+                check(stamp, '10,000,000')
+            elif stamp == 122:
+                check(stamp, '8,000,000')
+                self.assertEqual(c.exp_bars.values, [10_000_000, 8_000_000])
+
+        accept(190, 18_000_000)
+        check(190, '8,000,000', held=True)
+        for stamp in range(191, 303):
+            accept(stamp, 18_000_000)
+        check(302, '0')
+        self.assertEqual(c.exp_bars.values, [])
 
     def test_both_views_show_the_same_time_and_six_minute_statistics(self):
         c = self.c

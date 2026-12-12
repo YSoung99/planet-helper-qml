@@ -7,7 +7,7 @@ Window {
     readonly property bool rail: variant === "rail"
     property bool compact: false
     width: compact ? (rail ? 334 : 340) : 640
-    height: compact ? (rail ? 176 : 232) + Math.max(0, (compactView.item ? compactView.item.actionsImplicitHeight : 0) - (rail ? 26 : 30))
+    height: compact ? (rail ? 176 : 232) + paceHeight + Math.max(0, (compactView.item ? compactView.item.actionsImplicitHeight : 0) - (rail ? 26 : 30))
                     : Math.max(332, cy + (detailedView.item ? detailedView.item.implicitHeight : 0) + 10)
     visible: true
     color: "transparent"
@@ -32,7 +32,8 @@ Window {
     readonly property real cx: rail ? (narrow ? 51 : 64) : 10
     readonly property real cy: rail ? (narrow ? 8 : 10) : 46
     readonly property real cw: width - cx - 10
-    readonly property real compactCardHeight: rail ? 84 : 104
+    readonly property real paceHeight: hud.minuteGain !== "—" || hud.threeMinuteAverage !== "—" ? 20 : 0
+    readonly property real compactCardHeight: (rail ? 84 : 104) + paceHeight
     readonly property real compactChipY: cy + compactCardHeight + (rail ? 5 : 8)
     readonly property real compactFooterY: compactChipY + 26 + (rail ? 4 : 8)
     readonly property real modeButtonSpace: rail ? modeButton.width + (narrow ? 4 : 6) : 0
@@ -352,7 +353,7 @@ Window {
                                 text: hud.deltaText
                                 font.pointSize: 10; font.weight: Font.Bold
                                 font.features: ({ "tnum": 1 })
-                                color: hud.deltaDown ? "#ff8a6a" : win.acc
+                                color: hud.deltaDown ? hud.skin.negative : win.acc
                             }
                         }
                     }
@@ -376,18 +377,61 @@ Window {
                         font.pointSize: 12; font.weight: Font.Medium
                     }
 
+                    component PaceCell: Row {
+                        required property string caption
+                        required property string value
+                        required property string hint
+                        required property bool held
+                        visible: win.paceHeight > 0
+                        y: win.narrow ? 56 : 66
+                        spacing: 5
+                        Text {
+                            id: captionText
+                            text: parent.caption; color: parent.held ? win.eta : win.sub
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
+                            text: parent.value; color: parent.held ? win.sub : win.fg
+                            font.pixelSize: 11; font.weight: Font.DemiBold
+                            font.features: ({ "tnum": 1 })
+                            width: Math.max(0, parent.width - captionText.width - parent.spacing)
+                            elide: Text.ElideRight
+                        }
+                        Accessible.name: caption + " " + value
+                        Accessible.description: hint
+                        HoverHandler { id: cellHover }
+                        ToolTip.visible: cellHover.hovered && hint !== ""
+                        ToolTip.text: hint
+                    }
+                    PaceCell {
+                        objectName: "compactMinuteGain"
+                        x: 16; width: card.half - 10
+                        held: win.stale || hud.minuteGainHeld
+                        caption: held ? "이전 1분" : "직전 1분"
+                        value: hud.minuteGain; hint: hud.minuteGainTip
+                    }
+                    PaceCell {
+                        objectName: "compactThreeMinuteAverage"
+                        x: 14 + card.half + 8; width: card.width - x - 8
+                        held: win.stale
+                        caption: (hud.threeMinutePeriod > 0 && hud.threeMinutePeriod < 180
+                                  ? hud.threeMinutePeriod + "초" : "3분") + " 평균"
+                        value: hud.threeMinuteAverage; hint: hud.threeMinuteTip
+                    }
+
                     // ruler: Lv | ticks | ETA, border-top, gap 10
-                    Rectangle { x: 14; y: win.narrow ? 56 : 66; width: parent.width - 28; height: 1; color: win.line }
+                    Rectangle { x: 14; y: (win.narrow ? 56 : 66) + win.paceHeight; width: parent.width - 28; height: 1; color: win.line }
                     Text {
                         id: lvText
-                        x: 14; y: win.narrow ? 63 : 77; height: 14
+                        x: 14; y: (win.narrow ? 63 : 77) + win.paceHeight; height: 14
                         verticalAlignment: Text.AlignVCenter
                         text: hud.level; color: win.fg
                         font.pointSize: 11.5; font.weight: Font.Bold
                     }
                     Text {
                         id: etaText
-                        x: parent.width - 14 - implicitWidth; y: win.narrow ? 63 : 77; height: 14
+                        x: parent.width - 14 - implicitWidth; y: (win.narrow ? 63 : 77) + win.paceHeight; height: 14
                         verticalAlignment: Text.AlignVCenter
                         objectName: "compactEta"
                         text: win.stale ? (hud.eta === "—" ? "예상 보류" : hud.eta + " · 마지막") : hud.eta
@@ -466,6 +510,7 @@ Window {
                     width: win.cw; height: 14
 
                     Text {
+                        id: statusLabel
                         objectName: "compactStatus"
                         width: Math.max(0, parent.width - readout.width - (readout.width > 0 ? 8 : 0))
                         text: hud.statusText
@@ -481,7 +526,8 @@ Window {
                     Text {
                         id: readout
                         anchors.right: parent.right
-                        width: Math.min(implicitWidth, parent.width * (win.statusWarning ? 0.38 : 0.52))
+                        width: Math.min(implicitWidth, Math.max(parent.width * (win.statusWarning ? 0.38 : 0.52),
+                                                               parent.width - statusLabel.implicitWidth - 8))
                         text: hud.observedExp
                         elide: Text.ElideRight
                         color: win.sub; font.pixelSize: 11

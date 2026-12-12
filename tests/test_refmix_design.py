@@ -1,16 +1,12 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
-
-from PySide6.QtWidgets import QApplication
 
 import liquid_glass
 import qt_controller
 import tracker
-from mac_app import Controller
+from tests.controller_case import ControllerCase
 
 READY_RATE = {'status': 'ready', 'cumulative': 8_557_654, 'recent': 9_124_330, 'recent_status': 'ready',
               'recent_seconds': 180, 'duration': 2237, 'asof': 2238, 'age': 1}
@@ -19,29 +15,12 @@ OLD_DETAILED_HEIGHT = 383
 OLD_COMPACT_HEIGHT = 166
 
 
-class RefmixDesignTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
+class RefmixDesignTests(ControllerCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.base = patch.object(tracker, 'BASE', Path(self.temp.name))
-        self.base.start()
-        self.c = Controller(self.app, start_worker=False, restore=False)
-        self.c.timer.stop()
+        super().setUp()
         self.c.session.level = 171
         self.c.session.total = tracker.EXP_TABLE[171]
         self.c.session.started = 1.0
-
-    def tearDown(self):
-        self.c.key_repeat.shutdown()
-        self.c.start_captures.close()
-        self.c.window.hide()
-        self.c.window.deleteLater()
-        self.app.processEvents()
-        self.base.stop()
-        self.temp.cleanup()
 
     def show_rate(self, rate=READY_RATE):
         session = self.c.session
@@ -174,13 +153,11 @@ class RefmixDesignTests(unittest.TestCase):
         c = self.c
         series = [70, 74, 66, 78, 30, 24, 62, 72, 76, 70, 68, 64]
 
-        def gain(self, seconds, now):
-            n = round(seconds / 60)
-            return (sum(series[len(series) - n:]) if n else 0, seconds)
-
-        with patch.object(type(c.session), 'hunt_gain', gain), \
-                patch.object(type(c.session), 'elapsed', lambda self, now=None: 720.0):
-            self.assertEqual(qt_controller.recent_minute_gains(c.session, 0), series)
+        c.session.minute_snapshots = [
+            {'index': index, 'one': value} for index, value in enumerate(series, 1)
+        ]
+        c.session.valid_minute['one'] = c.session.minute_snapshots[-1]
+        self.assertEqual(qt_controller.recent_minute_gains(c.session), series)
         bars = c.exp_bars
         bars.set_values(series)
         self.assertEqual(bars.low_flags(), [v < 35 for v in series])
